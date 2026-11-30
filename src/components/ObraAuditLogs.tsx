@@ -2,11 +2,14 @@ import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { supabase } from '@/integrations/supabase/client';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { 
   History, 
   RefreshCw,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Save,
   FolderOpen,
@@ -37,11 +40,20 @@ interface ActionLog {
 
 interface ObraAuditLogsProps {
   obraId: string;
+  collapsible?: boolean;
+  defaultOpen?: boolean;
+  title?: string;
 }
 
-export function ObraAuditLogs({ obraId }: ObraAuditLogsProps) {
+export function ObraAuditLogs({
+  obraId,
+  collapsible = false,
+  defaultOpen = true,
+  title = 'Histórico de Ações',
+}: ObraAuditLogsProps) {
   const [actionLogs, setActionLogs] = useState<ActionLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState(defaultOpen);
 
   const fetchActionLogs = async () => {
     setLoading(true);
@@ -122,26 +134,8 @@ export function ObraAuditLogs({ obraId }: ObraAuditLogsProps) {
     return groups;
   }, {} as Record<string, ActionLog[]>);
 
-  return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <History className="h-5 w-5" />
-              Histórico de Ações
-            </CardTitle>
-            <CardDescription>
-              Registro de ações realizadas nesta obra
-            </CardDescription>
-          </div>
-          <Button variant="outline" size="sm" onClick={fetchActionLogs} disabled={loading}>
-            <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-            Atualizar
-          </Button>
-        </div>
-      </CardHeader>
-      <CardContent>
+  const bodyContent = (
+    <CardContent>
         <ScrollArea className="h-[400px]">
           {loading ? (
             <div className="flex justify-center py-8">
@@ -203,6 +197,62 @@ export function ObraAuditLogs({ obraId }: ObraAuditLogsProps) {
           )}
         </ScrollArea>
       </CardContent>
+  );
+
+  if (collapsible) {
+    return (
+      <Card>
+        <Collapsible open={open} onOpenChange={setOpen}>
+          <CardHeader className="py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CollapsibleTrigger asChild>
+                <button
+                  type="button"
+                  className="flex items-center gap-2 text-left hover:opacity-80 transition-opacity"
+                >
+                  <History className="h-4 w-4 text-muted-foreground" />
+                  <CardTitle className="text-base">{title}</CardTitle>
+                  {open ? (
+                    <ChevronUp className="h-5 w-5 text-muted-foreground" />
+                  ) : (
+                    <ChevronDown className="h-5 w-5 text-muted-foreground" />
+                  )}
+                </button>
+              </CollapsibleTrigger>
+              {open && (
+                <Button variant="outline" size="sm" onClick={fetchActionLogs} disabled={loading}>
+                  <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
+                  Atualizar
+                </Button>
+              )}
+            </div>
+          </CardHeader>
+          <CollapsibleContent>{bodyContent}</CollapsibleContent>
+        </Collapsible>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <History className="h-5 w-5" />
+              {title}
+            </CardTitle>
+            <CardDescription>
+              Registro de ações realizadas nesta obra
+            </CardDescription>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchActionLogs} disabled={loading}>
+            <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
+            Atualizar
+          </Button>
+        </div>
+      </CardHeader>
+      {bodyContent}
     </Card>
   );
 }

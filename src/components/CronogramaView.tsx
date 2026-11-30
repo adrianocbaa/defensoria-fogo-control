@@ -8,13 +8,15 @@ import { useCronogramaFinanceiro, CronogramaFinanceiro } from '@/hooks/useCronog
 import { toast } from 'sonner';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { CronogramaComparativo } from './CronogramaComparativo';
+import { ImportarCronograma } from './ImportarCronograma';
 
 interface CronogramaViewProps {
   obraId: string;
   canEdit?: boolean;
+  onCronogramaImported?: () => Promise<void> | void;
 }
 
-export function CronogramaView({ obraId, canEdit = true }: CronogramaViewProps) {
+export function CronogramaView({ obraId, canEdit = true, onCronogramaImported }: CronogramaViewProps) {
   const [cronograma, setCronograma] = useState<CronogramaFinanceiro | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const { fetchCronograma, deleteCronograma, loading } = useCronogramaFinanceiro();
@@ -26,6 +28,11 @@ export function CronogramaView({ obraId, canEdit = true }: CronogramaViewProps) 
   const loadCronograma = async () => {
     const data = await fetchCronograma(obraId);
     setCronograma(data);
+  };
+
+  const handleImportSuccess = async () => {
+    await loadCronograma();
+    await onCronogramaImported?.();
   };
 
   const handleDelete = async () => {
@@ -84,7 +91,25 @@ export function CronogramaView({ obraId, canEdit = true }: CronogramaViewProps) 
   }
 
   if (!cronograma) {
-    return null;
+    if (!canEdit) return null;
+    return (
+      <Card className="mb-6">
+        <CardHeader>
+          <div className="flex flex-wrap justify-between items-center gap-3">
+            <CardTitle className="flex items-center gap-2">
+              <Calendar className="h-5 w-5" />
+              Cronograma Financeiro
+            </CardTitle>
+            <ImportarCronograma obraId={obraId} onSuccess={handleImportSuccess} />
+          </div>
+        </CardHeader>
+        <CardContent>
+          <p className="text-sm text-muted-foreground">
+            Nenhum cronograma financeiro importado para esta obra. Utilize o botão acima para importar a planilha do cronograma.
+          </p>
+        </CardContent>
+      </Card>
+    );
   }
 
   const totaisPorPeriodo = calcularTotaisPorPeriodo();
@@ -112,8 +137,8 @@ export function CronogramaView({ obraId, canEdit = true }: CronogramaViewProps) 
                   }
                 </div>
               </CollapsibleTrigger>
-              <div className="flex items-center gap-2">
-                <p className="text-xs text-muted-foreground mr-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs text-muted-foreground mr-2">
                   Importado em: {new Date(cronograma.created_at!).toLocaleDateString('pt-BR', {
                     day: '2-digit',
                     month: '2-digit',
@@ -123,7 +148,9 @@ export function CronogramaView({ obraId, canEdit = true }: CronogramaViewProps) 
                   })}
                 </p>
                 {canEdit && (
-                  <AlertDialog>
+                  <>
+                    <ImportarCronograma obraId={obraId} onSuccess={handleImportSuccess} />
+                    <AlertDialog>
                     <AlertDialogTrigger asChild>
                       <Button variant="destructive" size="sm" className="gap-2">
                         <Trash2 className="w-4 h-4" />
@@ -145,6 +172,7 @@ export function CronogramaView({ obraId, canEdit = true }: CronogramaViewProps) 
                       </AlertDialogFooter>
                     </AlertDialogContent>
                   </AlertDialog>
+                  </>
                 )}
               </div>
             </div>

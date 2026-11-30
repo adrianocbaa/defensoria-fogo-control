@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -26,6 +26,12 @@ const NovoAditivoModal: React.FC<NovoAditivoModalProps> = ({ open, onOpenChange,
   const [submitting, setSubmitting] = useState(false);
   const [temAditivoPrazo, setTemAditivoPrazo] = useState(false);
   const [diasAditivoPrazo, setDiasAditivoPrazo] = useState<number>(0);
+
+  useEffect(() => {
+    if (open) {
+      setSequencia(defaultSequencia);
+    }
+  }, [open, defaultSequencia]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0] || null;

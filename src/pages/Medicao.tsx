@@ -24,8 +24,10 @@ import NovoAditivoModal from '@/components/NovoAditivoModal';
 import { RelatorioMedicaoModal } from '@/components/RelatorioMedicaoModal';
 import { AjustarMedicaoCongeladaModal } from '@/components/AjustarMedicaoCongeladaModal';
 import { NovaMedicaoDialog, type NovaMedicaoData } from '@/components/NovaMedicaoDialog';
-import { ImportarCronograma } from '@/components/ImportarCronograma';
 import { CronogramaView } from '@/components/CronogramaView';
+import { MedicaoHeaderBar } from '@/components/medicao/MedicaoHeaderBar';
+import { MedicoesRealizadasCard } from '@/components/medicao/MedicoesRealizadasCard';
+import { AditivosContratoCard } from '@/components/medicao/AditivosContratoCard';
 import * as LoadingStates from '@/components/LoadingStates';
 import { useUserRole } from '@/hooks/useUserRole';
 import { useCanEditObra } from '@/hooks/useCanEditObra';
@@ -92,6 +94,11 @@ interface Medicao {
   bloqueada?: boolean;
   dataBloqueio?: string;
   usuarioBloqueio?: string;
+  created_at?: string;
+  periodo_inicio?: string | null;
+  periodo_fim?: string | null;
+  data_vistoria?: string | null;
+  data_relatorio?: string | null;
 }
 
 interface Aditivo {
@@ -177,6 +184,7 @@ export function Medicao() {
   const [exportDialogAberto, setExportDialogAberto] = useState(false);
   const [reimportarAditivoId, setReimportarAditivoId] = useState<number | null>(null);
   const fileInputReimportRef = React.useRef<HTMLInputElement>(null);
+  const headerMedicaoRef = React.useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (id) {
@@ -289,7 +297,7 @@ export function Medicao() {
       // Depois, buscar as sessões de medição normalizadas e seus itens
       const { data: sessions, error: sessionsError } = await supabase
         .from('medicao_sessions')
-        .select('id, sequencia, status, created_at, medicao_items ( item_code, qtd, pct, total, qtd_congelado, pct_congelado, total_congelado )')
+        .select('id, sequencia, status, created_at, periodo_inicio, periodo_fim, data_vistoria, data_relatorio, medicao_items ( item_code, qtd, pct, total, qtd_congelado, pct_congelado, total_congelado )')
         .eq('obra_id', id)
         .order('sequencia', { ascending: true });
 
@@ -305,6 +313,11 @@ export function Medicao() {
             bloqueada: s.status === 'bloqueada',
             dataBloqueio: s.status === 'bloqueada' ? s.created_at : undefined,
             usuarioBloqueio: s.status === 'bloqueada' ? 'Sistema' : undefined,
+            created_at: s.created_at,
+            periodo_inicio: s.periodo_inicio ?? null,
+            periodo_fim: s.periodo_fim ?? null,
+            data_vistoria: s.data_vistoria ?? null,
+            data_relatorio: s.data_relatorio ?? null,
           };
           const itens = (s.medicao_items || []) as any[];
           itens.forEach((itRaw: any) => {
@@ -1582,7 +1595,7 @@ export function Medicao() {
           status: 'aberta',
           ...(datas as any),
         } as any)
-        .select('id, sequencia, status, created_at')
+        .select('id, sequencia, status, created_at, periodo_inicio, periodo_fim, data_vistoria, data_relatorio')
         .single();
 
       if (insertErr && (insertErr as any).code === '23505') {
@@ -1603,7 +1616,7 @@ export function Medicao() {
             status: 'aberta',
             ...(datas as any),
           } as any)
-          .select('id, sequencia, status, created_at')
+          .select('id, sequencia, status, created_at, periodo_inicio, periodo_fim, data_vistoria, data_relatorio')
           .single();
         inserted = retry.data as any;
         insertErr = retry.error as any;
@@ -1618,6 +1631,11 @@ export function Medicao() {
         nome: `${newSession.sequencia}ª MEDIÇÃO`,
         dados: {},
         bloqueada: newSession.status === 'bloqueada',
+        created_at: newSession.created_at,
+        periodo_inicio: newSession.periodo_inicio ?? datas.periodo_inicio,
+        periodo_fim: newSession.periodo_fim ?? datas.periodo_fim,
+        data_vistoria: newSession.data_vistoria ?? datas.data_vistoria,
+        data_relatorio: newSession.data_relatorio ?? datas.data_relatorio,
       };
 
       setMedicoes(prev => [...prev, novaMedicao].sort((a, b) => a.id - b.id));
@@ -3483,11 +3501,12 @@ export function Medicao() {
       }
 
       // Remover do estado local
-      setMedicoes(prevMedicoes => prevMedicoes.filter(m => m.id !== medicaoId));
+      const restantes = medicoes.filter(m => m.id !== medicaoId);
+      setMedicoes(restantes);
 
-      // Se a medição excluída era a atual, limpar seleção
+      // Se a medição excluída era a atual, selecionar a última restante (ou null)
       if (medicaoAtual === medicaoId) {
-        setMedicaoAtual(null);
+        setMedicaoAtual(restantes.length > 0 ? restantes[restantes.length - 1].id : null);
       }
 
       toast.success('Medição excluída com sucesso!');
@@ -4235,102 +4254,42 @@ export function Medicao() {
 
         {/* Sistema de Abas */}
         <Tabs defaultValue="medicao-atual" className="w-full">
-          <TabsList className={`grid w-full ${canEdit ? 'grid-cols-4' : 'grid-cols-2'} mb-6`}>
+          <TabsList className={`grid w-full ${canEdit ? 'grid-cols-3' : 'grid-cols-2'} mb-6`}>
             <TabsTrigger value="medicao-atual">Medição Atual</TabsTrigger>
             <TabsTrigger value="analise-financeira">Análise Financeira</TabsTrigger>
-            {canEdit && <TabsTrigger value="gestao">Gestão</TabsTrigger>}
             {canEdit && <TabsTrigger value="encerramento">Encerramento</TabsTrigger>}
           </TabsList>
 
 
           {/* ABA 1: MEDIÇÃO ATUAL */}
           <TabsContent value="medicao-atual" className="space-y-6">
-            {/* Banner de Bloqueio + Card Seletor da Medição */}
-            {medicaoAtual && (() => {
-              const medObj = medicoes.find(m => m.id === medicaoAtual);
-              const criadaEm = medObj?.dataBloqueio ? new Date(medObj.dataBloqueio).toLocaleDateString('pt-BR') : null;
-              const autor = medObj?.usuarioBloqueio;
-              return (
-                <>
-                  {medObj?.bloqueada && (
-                    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4">
-                      <Lock className="h-5 w-5 text-amber-600 shrink-0" />
-                      <div className="text-sm text-amber-900 font-medium flex-1 min-w-[200px]">
-                        Esta medição está bloqueada. Os valores foram congelados
-                        {criadaEm ? ` em ${criadaEm}` : ''}
-                        {autor ? ` por ${autor}` : ''}.
-                      </div>
-                      <div className="flex items-center gap-2 ml-auto">
-                        {isAdmin && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="border-amber-400 text-amber-700 hover:bg-amber-100"
-                            onClick={() => setModalAjustarCongeladaOpen(true)}
-                          >
-                            <Pencil className="h-3 w-3 mr-1" />
-                            Ajustar valores
-                          </Button>
-                        )}
-                        {podeReabrirMedicao && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="border-amber-400 text-amber-700 hover:bg-amber-100"
-                            onClick={() => reabrirMedicao(medicaoAtual)}
-                          >
-                            <Unlock className="h-3 w-3 mr-1" />
-                            Desbloquear
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                  <div className="flex flex-wrap items-center gap-4 rounded-lg border bg-card p-4">
-                    <div className="flex items-center gap-3">
-                      <select
-                        className="text-lg font-bold bg-transparent border-0 focus:outline-none cursor-pointer pr-6"
-                        value={medicaoAtual}
-                        onChange={(e) => setMedicaoAtual(Number(e.target.value))}
-                      >
-                        {medicoes.map(m => (
-                          <option key={m.id} value={m.id}>{m.nome}</option>
-                        ))}
-                      </select>
-                      {medObj?.bloqueada ? (
-                        <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100">
-                          <Lock className="h-3 w-3 mr-1" /> Bloqueada
-                        </Badge>
-                      ) : (
-                        <Badge className="bg-green-100 text-green-700 hover:bg-green-100">Aberta</Badge>
-                      )}
-                    </div>
-                    {!medObj?.bloqueada && criadaEm && (
-                      <div className="text-xs text-muted-foreground">
-                        <div>Criada em {criadaEm}</div>
-                        {autor && <div className="font-semibold text-foreground">{autor}</div>}
-                      </div>
-                    )}
-                    <div className="ml-auto flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          if (!medObj?.bloqueada) {
-                            toast.error('Salve e bloqueie a medição antes de gerar o relatório');
-                            return;
-                          }
-                          setModalRelatorioAberto(true);
-                        }}
-                      >
-                        <FileText className="h-3 w-3 mr-1" />
-                        Relatório
-                      </Button>
-                    </div>
-                  </div>
-                </>
-              );
-            })()}
+            {/* Cabeçalho operacional da Medição Atual */}
+            <div ref={headerMedicaoRef}>
+              <MedicaoHeaderBar
+                medicoes={medicoes}
+                medicaoAtual={medicaoAtual}
+                onSelectMedicao={(medId) => setMedicaoAtual(medId)}
+                canEdit={canEdit}
+                isAdmin={isAdmin}
+                podeReabrirMedicao={podeReabrirMedicao}
+                onNovaMedicao={criarNovaMedicao}
+                onNovoAditivo={() => setNovoAditivoAberto(true)}
+                onAbrirRelatorio={() => {
+                  const medObj = medicoes.find(m => m.id === medicaoAtual);
+                  if (!medObj?.bloqueada) {
+                    toast.error('Salve e bloqueie a medição antes de gerar o relatório');
+                    return;
+                  }
+                  setModalRelatorioAberto(true);
+                }}
+                onReabrirMedicao={(medId) => setConfirm({ open: true, type: 'reabrir-medicao', medicaoId: medId })}
+                onExcluirMedicao={(medId) => setConfirm({ open: true, type: 'excluir-medicao', medicaoId: medId })}
+                onAjustarValores={() => setModalAjustarCongeladaOpen(true)}
+                onSalvarMedicao={salvarMedicao}
+                onBloquearMedicao={bloquearMedicao}
+                onSalvarEBloquearMedicao={salvarEBloquearMedicao}
+              />
+            </div>
             
             {/* Resumo Financeiro Detalhado */}
             <TooltipProvider delayDuration={200}>
@@ -4880,6 +4839,62 @@ export function Medicao() {
             </div>
           </CardContent>
         </Card>
+
+        {/* Aditivos do Contrato (recolhível na mesma página) */}
+        <AditivosContratoCard
+          aditivos={aditivos}
+          mostrarAditivos={mostrarAditivos}
+          onToggleMostrarAditivos={() => setMostrarAditivos((prev) => !prev)}
+          canEdit={canEdit}
+          onNovoAditivo={() => setNovoAditivoAberto(true)}
+          onEditarAditivo={editarAditivo}
+          onReimportarPlanilha={(adId) => {
+            setReimportarAditivoId(adId);
+            fileInputReimportRef.current?.click();
+          }}
+          onSalvarAditivo={salvarAditivo}
+          onPublicarAditivo={publicarAditivo}
+          onExcluirAditivo={(adId) => setConfirm({ open: true, type: 'excluir-aditivo', aditivoId: adId })}
+        />
+
+        {/* Histórico de Medições (recolhível na mesma página) */}
+        <MedicoesRealizadasCard
+          medicoes={medicoes}
+          medicaoAtual={medicaoAtual}
+          valoresPorSequencia={(() => {
+            const map = new Map<number, number>();
+            dadosMedicaoFinanceiro.marcos.forEach((mk) => map.set(mk.sequencia, mk.valorMedicao));
+            medicoes.forEach((m) => {
+              if (!map.has(m.id)) {
+                map.set(m.id, somarTotaisLiquidos(Object.values(m.dados).map((d) => d.total || 0)));
+              }
+            });
+            return map;
+          })()}
+          formatCurrency={formatCurrency}
+          canEdit={canEdit}
+          isAdmin={isAdmin}
+          podeReabrirMedicao={podeReabrirMedicao}
+          onVisualizar={(medId) => {
+            setMedicaoAtual(medId);
+            headerMedicaoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          onReabrir={(medId) => setConfirm({ open: true, type: 'reabrir-medicao', medicaoId: medId })}
+          onExcluir={(medId) => setConfirm({ open: true, type: 'excluir-medicao', medicaoId: medId })}
+          onSalvar={salvarMedicao}
+          onBloquear={bloquearMedicao}
+          onSalvarEBloquear={salvarEBloquearMedicao}
+        />
+
+        {/* Histórico e auditoria (recolhível, preservando controle de acesso) */}
+        {canEdit && (
+          <ObraAuditLogs
+            obraId={obra.id}
+            collapsible
+            defaultOpen={false}
+            title="Histórico e auditoria"
+          />
+        )}
       </TabsContent>
 
       {/* ABA 2: ANÁLISE FINANCEIRA */}
@@ -4897,266 +4912,14 @@ export function Medicao() {
         />
 
         {/* Cronograma Financeiro */}
-        <CronogramaView obraId={obra.id} canEdit={canEdit} />
-      </TabsContent>
-
-      {/* ABA 3: GESTÃO */}
-      <TabsContent value="gestao" className="space-y-6">
-        {/* Medições Realizadas */}
-        <Card>
-          <CardHeader>
-            <div className="flex justify-between items-center">
-              <CardTitle>Medições Realizadas</CardTitle>
-              <div className="flex items-center gap-2">
-                {canEdit && (
-                  <>
-                    <ImportarCronograma
-                      obraId={obra.id}
-                      onSuccess={async () => {
-                        await logCronogramaImportado(obra.id, 0);
-                        toast.success('Cronograma importado com sucesso!');
-                      }}
-                    />
-                    <Button
-                      onClick={criarNovaMedicao}
-                      className="bg-green-600 hover:bg-green-700 text-white flex items-center gap-2"
-                    >
-                      <Plus className="h-4 w-4" />
-                      Nova Medição
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <TooltipProvider>
-              <div className="space-y-2">
-                {medicoes.map((m) => {
-                  const marco = dadosMedicaoFinanceiro.marcos.find((mk) => mk.sequencia === m.id);
-                  const valorMed = marco?.valorMedicao ?? 0;
-                  const dataStr = m.dataBloqueio ? new Date(m.dataBloqueio).toLocaleDateString('pt-BR') : null;
-                  return (
-                    <div
-                      key={m.id}
-                      className="flex flex-wrap items-center gap-4 rounded-lg border bg-card p-4 hover:bg-muted/30 transition-colors"
-                    >
-                      <div className="flex items-center gap-3 min-w-[180px]">
-                        {m.bloqueada ? (
-                          <Lock className="h-4 w-4 text-muted-foreground" />
-                        ) : (
-                          <Pencil className="h-4 w-4 text-muted-foreground" />
-                        )}
-                        <span className="font-semibold">{m.id}ª Medição</span>
-                        {m.bloqueada ? (
-                          <Badge className="bg-green-100 text-green-700 hover:bg-green-100">Concluída</Badge>
-                        ) : (
-                          <Badge className="bg-blue-100 text-blue-700 hover:bg-blue-100">Aberta</Badge>
-                        )}
-                      </div>
-                      {dataStr && (
-                        <div className="text-xs text-muted-foreground flex-1 min-w-[180px]">
-                          <div>{m.bloqueada ? 'Concluída' : 'Criada'} em {dataStr}</div>
-                          {m.usuarioBloqueio && (
-                            <div className="font-semibold text-foreground">{m.usuarioBloqueio}</div>
-                          )}
-                        </div>
-                      )}
-                      <div className={`ml-auto text-lg font-bold ${m.bloqueada ? 'text-green-700' : 'text-muted-foreground'}`}>
-                        {formatCurrency(valorMed)}
-                      </div>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Ações da medição">
-                            <MoreVertical className="h-4 w-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="min-w-[200px]">
-                          <DropdownMenuItem onSelect={(e) => { e.preventDefault(); setMedicaoAtual(m.id); }}>
-                            👁️ Visualizar
-                          </DropdownMenuItem>
-                          {m.bloqueada ? (
-                            <>
-                              {podeReabrirMedicao && (
-                                <DropdownMenuItem
-                                  onSelect={(e) => {
-                                    e.preventDefault();
-                                    setConfirm({ open: true, type: 'reabrir-medicao', medicaoId: m.id });
-                                  }}
-                                >
-                                  🔓 Reabrir
-                                </DropdownMenuItem>
-                              )}
-                              <DropdownMenuItem
-                                className="text-destructive"
-                                onSelect={(e) => {
-                                  e.preventDefault();
-                                  setConfirm({ open: true, type: 'excluir-medicao', medicaoId: m.id });
-                                }}
-                              >
-                                🗑️ Excluir
-                              </DropdownMenuItem>
-                            </>
-                          ) : (
-                            <>
-                              {isAdmin ? (
-                                <DropdownMenuItem onSelect={(e) => { e.preventDefault(); salvarEBloquearMedicao(m.id); }}>
-                                  ✅ Salvar e Bloquear
-                                </DropdownMenuItem>
-                              ) : (
-                                <>
-                                  <DropdownMenuItem onSelect={(e) => { e.preventDefault(); salvarMedicao(m.id); }}>
-                                    💾 Salvar
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem onSelect={(e) => { e.preventDefault(); bloquearMedicao(m.id); }}>
-                                    🔒 Bloquear
-                                  </DropdownMenuItem>
-                                </>
-                              )}
-                              <DropdownMenuItem
-                                className="text-destructive"
-                                onSelect={(e) => {
-                                  e.preventDefault();
-                                  setConfirm({ open: true, type: 'excluir-medicao', medicaoId: m.id });
-                                }}
-                              >
-                                🗑️ Excluir
-                              </DropdownMenuItem>
-                            </>
-                          )}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  );
-                })}
-              </div>
-            </TooltipProvider>
-          </CardContent>
-        </Card>
-
-        {/* Aditivos de Contrato */}
-        <Card>
-          <CardHeader>
-            <div className="flex justify-between items-center">
-              <CardTitle>Aditivos de Contrato</CardTitle>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setMostrarAditivos(!mostrarAditivos)}
-                  className="text-sm font-medium text-green-700 hover:text-green-800 hover:underline"
-                >
-                  {mostrarAditivos ? 'Ocultar Aditivos' : 'Mostrar Aditivos'}
-                </button>
-                {canEdit && (
-                  <Button
-                    onClick={() => setNovoAditivoAberto(true)}
-                    className="bg-green-600 hover:bg-green-700 text-white flex items-center gap-2"
-                  >
-                    <Plus className="h-4 w-4" />
-                    Novo Aditivo
-                  </Button>
-                )}
-                <NovoAditivoModal
-                  open={novoAditivoAberto}
-                  onOpenChange={setNovoAditivoAberto}
-                  onConfirm={confirmarNovoAditivo}
-                  sequenciasDisponiveis={(() => {
-                    const maxSeq = medicoes.length ? Math.max(...medicoes.map(m => m.id)) : 0;
-                    return [0, ...Array.from({ length: maxSeq + 1 }, (_, i) => i + 1)];
-                  })()}
-                  defaultSequencia={(() => {
-                    const maxSeq = medicoes.length ? Math.max(...medicoes.map(m => m.id)) : 0;
-                    return maxSeq === 0 ? 0 : maxSeq + 1;
-                  })()}
-                />
-              </div>
-            </div>
-          </CardHeader>
-          {mostrarAditivos && (
-            <CardContent>
-              <div className="space-y-2">
-                {aditivos.map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex items-center gap-3 rounded-lg border bg-card p-4 hover:bg-muted/30 transition-colors"
-                  >
-                    <span className="font-bold uppercase tracking-wide">{a.nome}</span>
-                    {a.bloqueada ? (
-                      <Badge className="bg-green-100 text-green-700 hover:bg-green-100">Publicado</Badge>
-                    ) : (
-                      <Badge variant="secondary">Rascunho</Badge>
-                    )}
-                    <div className="ml-auto">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Ações do aditivo">
-                            <MoreVertical className="h-4 w-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="min-w-[200px]">
-                          {a.bloqueada ? (
-                            <>
-                              {canEdit && (
-                                <>
-                                  <DropdownMenuItem onSelect={(e) => { e.preventDefault(); editarAditivo(a.id); }}>
-                                    ✏️ Editar
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    className="text-destructive"
-                                    onSelect={(e) => {
-                                      e.preventDefault();
-                                      setConfirm({ open: true, type: 'excluir-aditivo', aditivoId: a.id });
-                                    }}
-                                  >
-                                    🗑️ Excluir
-                                  </DropdownMenuItem>
-                                </>
-                              )}
-                            </>
-                          ) : (
-                            <>
-                              {canEdit && (
-                                <>
-                                  <DropdownMenuItem
-                                    onSelect={(e) => {
-                                      e.preventDefault();
-                                      setReimportarAditivoId(a.id);
-                                      fileInputReimportRef.current?.click();
-                                    }}
-                                  >
-                                    📥 Importar Planilha
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem onSelect={(e) => { e.preventDefault(); salvarAditivo(a.id); }}>
-                                    💾 Salvar rascunho
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem onSelect={(e) => { e.preventDefault(); publicarAditivo(a.id); }}>
-                                    ✅ Salvar e Publicar
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    className="text-destructive"
-                                    onSelect={(e) => {
-                                      e.preventDefault();
-                                      setConfirm({ open: true, type: 'excluir-aditivo', aditivoId: a.id });
-                                    }}
-                                  >
-                                    🗑️ Excluir
-                                  </DropdownMenuItem>
-                                </>
-                              )}
-                            </>
-                          )}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          )}
-        </Card>
-
-        {/* Histórico de Ações */}
-        <ObraAuditLogs obraId={obra.id} />
+        <CronogramaView
+          obraId={obra.id}
+          canEdit={canEdit}
+          onCronogramaImported={async () => {
+            await logCronogramaImportado(obra.id, 0);
+            toast.success('Cronograma importado com sucesso!');
+          }}
+        />
       </TabsContent>
 
       {canEdit && (
@@ -5206,7 +4969,22 @@ export function Medicao() {
       open={novaMedicaoOpen}
       onOpenChange={setNovaMedicaoOpen}
       proximaSequencia={proximaSequenciaPrevista}
+      medicoesExistentes={medicoes}
       onConfirm={confirmarCriarNovaMedicao}
+    />
+
+    <NovoAditivoModal
+      open={novoAditivoAberto}
+      onOpenChange={setNovoAditivoAberto}
+      onConfirm={confirmarNovoAditivo}
+      sequenciasDisponiveis={(() => {
+        const maxSeq = medicoes.length ? Math.max(...medicoes.map(m => m.id)) : 0;
+        return [0, ...Array.from({ length: maxSeq + 1 }, (_, i) => i + 1)];
+      })()}
+      defaultSequencia={(() => {
+        const maxSeq = medicoes.length ? Math.max(...medicoes.map(m => m.id)) : 0;
+        return maxSeq === 0 ? 0 : maxSeq + 1;
+      })()}
     />
 
     {/* Modal Exportar XLS com seleção de medições */}
