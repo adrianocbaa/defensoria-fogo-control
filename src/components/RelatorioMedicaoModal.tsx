@@ -8,7 +8,10 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { FileText, Download, Loader2, Upload, Image, X, GripVertical, Camera, FileIcon, ZoomIn, CheckCircle2, AlertTriangle } from 'lucide-react';
-import { exportarWord } from './RelatorioWordExport';
+import { exportarWord, buildRelatorioWordBlob, type ExportWordParams } from './RelatorioWordExport';
+import { saveAs } from 'file-saver';
+import { resolveStorageUrl } from '@/lib/privateStorage';
+import { escolherDiretorioPacote, fetchFotoOriginal, gerarZipMedicao, prepararPacoteMedicao, salvarPacoteDiretorio, type ArquivoPacote, type DirectoryPicker, type PacoteMedicao } from '@/lib/medicaoPacote';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { generatePdfFromElement } from '@/lib/pdfExport';
@@ -78,6 +81,7 @@ interface GrupoMedicao {
 interface FotoRelatorio {
   id: string;
   url: string;
+  originalName?: string;
   legenda: string;
   data?: string;
   fromRdo: boolean;
@@ -129,6 +133,10 @@ export function RelatorioMedicaoModal({
   const [fiscalNome, setFiscalNome] = useState('');
   const [fiscalCargo, setFiscalCargo] = useState('');
   const [gerando, setGerando] = useState(false);
+  const [etapaPacote, setEtapaPacote] = useState('');
+  const [escolhaPacote, setEscolhaPacote] = useState(false);
+  const [zipPronto, setZipPronto] = useState<{ arquivo: ArquivoPacote; pacote: PacoteMedicao } | null>(null);
+  const directoryPicker = (window as Window & { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
   
   // Estado para fotos
   const [fotosRelatorio, setFotosRelatorio] = useState<FotoRelatorio[]>([]);
@@ -542,6 +550,7 @@ export function RelatorioMedicaoModal({
         setFotosRelatorio(prev => [...prev, {
           id: `upload-${Date.now()}-${i}`,
           url: dataUrl,
+          originalName: file.name,
           legenda: '',
           fromRdo: false
         }]);
@@ -702,6 +711,72 @@ export function RelatorioMedicaoModal({
       aditivosPorSessao
     };
   }, [items, medicoes, medicaoAtual, dadosHierarquicos, calcularValorAcumuladoItem, calcularTotalContratoComAditivos, aditivos, valoresTela]);
+
+  const dadosMinimosPacote = Boolean(obra.id && obra.nome && medicaoAtual &&
+    medicoes.some(m => m.id === medicaoAtual) && dataRelatorio);
+  const wordParams = (): ExportWordParams => ({
+    obra, medicaoAtual, totais, gruposParaRelatorio: gruposMedicao,
+    servicosExecutados, periodoInicio, periodoFim, dataRelatorio, fiscalNome,
+    fiscalCargo, fotosRelatorio: fotosRelatorio.map(f => ({ ...f })), dataVistoria,
+    dadosComparativo, dadosHistoricoPorMedicao,
+  });
+  useEffect(() => {
+    setZipPronto(null);
+    setEscolhaPacote(false);
+  }, [open, obra.id, medicaoAtual, fotosRelatorio, servicosExecutados, periodoInicio,
+    periodoFim, dataRelatorio, fiscalNome, fiscalCargo, dataVistoria, totais, dadosComparativo, dadosHistoricoPorMedicao]);
+
+  const avisarPacote = (pacote: PacoteMedicao, destino: 'salvo' | 'baixado') => {
+    if (pacote.falhas.length) {
+      toast.warning(`Pacote gerado com ${pacote.fotosSalvas} de ${pacote.totalFotos} fotos. ${pacote.falhas.length} foto(s) não pôde/puderam ser baixada(s).`);
+    } else {
+      toast.success(`Pacote ${destino} com sucesso: ${pacote.fotosSalvas} fotos + relatório.`);
+    }
+  };
+  const exportarPacote = async (modo: 'pasta' | 'zip') => {
+    if (gerando || !dadosMinimosPacote) return;
+    setGerando(true);
+    setZipPronto(null);
+    setEscolhaPacote(false);
+    // Freeze the selection at the click; never include later/unselected RDO photos.
+    const params = wordParams();
+    const fotos = fotosRelatorio.map(f => ({ ...f }));
+    try {
+      let dir = null;
+      if (modo === 'pasta' && directoryPicker) {
+        // This calls the native picker before any asynchronous preparation.
+        let pickerFalhou = false;
+        try { dir = await escolherDiretorioPacote(options => directoryPicker.call(window, options)); }
+        catch {
+          pickerFalhou = true;
+          toast.warning('Não foi possível escolher a pasta. O pacote será preparado em ZIP.');
+        }
+        if (!dir && !pickerFalhou) return;
+      }
+      const pacote = await prepararPacoteMedicao(medicaoAtual, obra.nome, fotos,
+        () => buildRelatorioWordBlob(params),
+        foto => fetchFotoOriginal(foto.url, resolveStorageUrl), setEtapaPacote);
+      if (dir) {
+        setEtapaPacote('Salvando');
+        try {
+          await salvarPacoteDiretorio(dir, pacote);
+          avisarPacote(pacote, 'salvo');
+          return;
+        } catch {
+          toast.warning('A gravação na pasta não foi concluída; alguns arquivos podem ter sido salvos. Use Baixar ZIP.');
+        }
+      }
+      setEtapaPacote('Montando pacote');
+      const arquivo = await gerarZipMedicao(pacote);
+      setZipPronto({ arquivo, pacote });
+      toast.info('Pacote pronto. Clique em Baixar ZIP para salvar.');
+    } catch {
+      toast.error('Não foi possível preparar o pacote. Tente novamente.');
+    } finally {
+      setGerando(false);
+      setEtapaPacote('');
+    }
+  };
 
   const formatMoney = (valor: number) => {
     return new Intl.NumberFormat('pt-BR', {
@@ -2113,7 +2188,23 @@ export function RelatorioMedicaoModal({
 
 
 
-        <DialogFooter className="flex gap-2 sm:gap-2">
+        {fotosRelatorio.length === 0 && (
+          <p className="text-sm text-muted-foreground">Nenhuma foto selecionada; o pacote conterá apenas o relatório.</p>
+        )}
+        {etapaPacote && <p role="status" aria-live="polite" className="text-sm text-muted-foreground">Preparando pacote... {etapaPacote}</p>}
+        {escolhaPacote && !gerando && (
+          <div className="flex flex-wrap gap-2">
+            {directoryPicker && <Button variant="outline" onClick={() => void exportarPacote('pasta')}>Escolher pasta</Button>}
+            <Button variant="outline" onClick={() => void exportarPacote('zip')}>Preparar ZIP</Button>
+          </div>
+        )}
+        {zipPronto && !gerando && (
+          <Button onClick={() => {
+            saveAs(zipPronto.arquivo.blob, zipPronto.arquivo.filename);
+            avisarPacote(zipPronto.pacote, 'baixado');
+          }}><Download className="mr-2 h-4 w-4" />Baixar ZIP</Button>
+        )}
+        <DialogFooter className="flex flex-wrap gap-2 sm:gap-2">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancelar
           </Button>
@@ -2122,22 +2213,7 @@ export function RelatorioMedicaoModal({
             onClick={async () => {
               setGerando(true);
               try {
-                await exportarWord({
-                  obra,
-                  medicaoAtual,
-                  totais,
-                  gruposParaRelatorio: gruposMedicao,
-                  servicosExecutados,
-                  periodoInicio,
-                  periodoFim,
-                  dataRelatorio,
-                  fiscalNome,
-                  fiscalCargo,
-                  fotosRelatorio,
-                  dataVistoria,
-                  dadosComparativo,
-                  dadosHistoricoPorMedicao
-                });
+                await exportarWord(wordParams());
                 toast.success('Relatório Word gerado com sucesso!');
               } catch (error) {
                 console.error('Erro ao gerar Word:', error);
@@ -2156,9 +2232,21 @@ export function RelatorioMedicaoModal({
             ) : (
               <>
                 <FileIcon className="h-4 w-4 mr-2" />
-                Gerar Word
+                Exportar Word
               </>
             )}
+          </Button>
+          <Button
+            disabled={gerando || !dadosMinimosPacote}
+            title={`Relatório Word + ${fotosRelatorio.length} fotos selecionadas`}
+            onClick={() => {
+              setZipPronto(null);
+              if (directoryPicker) setEscolhaPacote(true);
+              else void exportarPacote('zip');
+            }}
+          >
+            {gerando && etapaPacote ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+            Exportar pacote completo
           </Button>
         </DialogFooter>
       </DialogContent>

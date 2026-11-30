@@ -2,6 +2,7 @@ import { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, Width
 import { saveAs } from 'file-saver';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import { nomesPacoteMedicao } from '@/lib/medicaoPacote';
 
 interface Obra {
   id: string;
@@ -60,7 +61,7 @@ interface DadosHistorico {
   pctExecutado: number;
 }
 
-interface ExportWordParams {
+export interface ExportWordParams {
   obra: Obra;
   medicaoAtual: number;
   totais: TotaisData;
@@ -161,12 +162,12 @@ const loadImageAsArrayBuffer = async (url: string): Promise<ArrayBuffer | null> 
     
     const response = await fetch(fullUrl, { mode: 'cors' });
     if (!response.ok) {
-      console.error('Erro ao carregar imagem:', response.status, fullUrl);
+      console.error('Erro ao carregar imagem:', response.status);
       return null;
     }
     return await response.arrayBuffer();
   } catch (error) {
-    console.error('Erro ao carregar imagem:', error);
+    console.error('Erro ao carregar imagem');
     return null;
   }
 };
@@ -266,7 +267,7 @@ const generateChartForWord = async (
   });
 };
 
-export async function exportarWord(params: ExportWordParams): Promise<void> {
+export async function buildRelatorioWordBlob(params: ExportWordParams): Promise<{ blob: Blob; filename: string }> {
   const {
     obra,
     medicaoAtual,
@@ -1352,7 +1353,12 @@ export async function exportarWord(params: ExportWordParams): Promise<void> {
     }],
   });
 
-  // Gerar e baixar
+  // Gerar uma única composição, reutilizada por todas as entregas.
   const blob = await Packer.toBlob(doc);
-  saveAs(blob, `Relatorio_Medicao_${medicaoAtual}_${obra.nome.replace(/[^a-z0-9]/gi, '_')}.docx`);
+  return { blob, filename: nomesPacoteMedicao(medicaoAtual, obra.nome).filename };
+}
+
+export async function exportarWord(params: ExportWordParams): Promise<void> {
+  const { blob, filename } = await buildRelatorioWordBlob(params);
+  saveAs(blob, filename);
 }

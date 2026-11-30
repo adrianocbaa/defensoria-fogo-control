@@ -1,5 +1,7 @@
 Use a SECURITY INVOKER RPC for public RDO progress, relying on the existing row-level access rules instead of granting visitors the internal SECURITY DEFINER progress function; this preserves the public map's visibility boundary.
 
+- Measurement packages reuse the Word blob and selected original photos only. Why: keep document parity and privacy.
+
 - Persistent app and institutional links must use `src/lib/urls.ts` (frontend) or `supabase/functions/_shared/urls.ts` (Edge Functions); keep both contracts aligned with destination tests. Why: Edge deployments cannot import frontend files, and canonical helpers prevent preview-origin links without changing internal navigation or storage URLs.
 
 - Password reset errors use typed categories in the function and an allowlisted frontend mapper; never display or log raw Auth/transport errors. Why: useful recovery messages must not expose account details or internal diagnostics.

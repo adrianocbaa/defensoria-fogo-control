@@ -1,5 +1,10 @@
 # Roadmap
 
+## Pacote da medição (30/11/2026)
+- [x] Separar geração Word e entrega; pacote apenas com fotos selecionadas originais, pasta/ZIP e avisos de falha parcial
+- [x] Testar nomes, ordem, originais, falhas, pasta/cancelamento e ZIP — 38 testes e downloads reais em simulação; XML do Word e bytes das fotos idênticos; build OK
+- [ ] Conferir relatório com sessão real — bloqueado: Supabase externo não disponibiliza sessão de teste; pasta nativa verificada com simulação
+
 ## Módulo Avaliações V1 (11/11/2026)
 - [x] Motor estatístico (OLS, transformações, IC, precisão) + validador 13 critérios — 11 testes passaram
 - [x] Banco: tabelas, regras por órgão/papel, numeração, aceite, resultado, laudo, invalidação, pendências; reforço de segurança aplicado
