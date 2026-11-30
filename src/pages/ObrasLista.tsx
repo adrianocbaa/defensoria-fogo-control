@@ -32,8 +32,12 @@ const statusLabels: Record<string, string> = {
 // Sub-componente por obra para isolar o hook
 function ObraRow({ obra }: { obra: ReturnType<typeof useObras>['obras'][number] }) {
   const { dados } = useMedicoesFinanceiro(obra.id);
-  const valorFinal = obra.valor + (obra.valor_aditivado || 0);
-  const porcentagemExecucao = valorFinal > 0 ? (obra.valorExecutado / valorFinal) * 100 : 0;
+  const temDadosEstruturados = dados.temPlanilha || dados.marcos.length > 0;
+  const valorFinal = dados.temPlanilha ? dados.totalContrato : (obra.valor + (obra.valor_aditivado || 0));
+  const valorExecutado = temDadosEstruturados ? dados.valorAcumulado : obra.valorExecutado;
+  const porcentagemExecucao = temDadosEstruturados
+    ? dados.percentualExecutado
+    : (valorFinal > 0 ? Math.min(100, (valorExecutado / valorFinal) * 100) : 0);
 
   return (
     <TableRow key={obra.id}>
@@ -53,7 +57,7 @@ function ObraRow({ obra }: { obra: ReturnType<typeof useObras>['obras'][number] 
         {formatCurrency(valorFinal)}
       </TableCell>
       <TableCell className="text-right">
-        {formatCurrency(obra.valorExecutado)}
+        {formatCurrency(valorExecutado)}
       </TableCell>
       <TableCell className="text-right">
         <div className="flex items-center justify-end space-x-2">

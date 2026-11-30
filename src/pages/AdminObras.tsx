@@ -273,20 +273,31 @@ export function AdminObras() {
         setFiscalNames(map);
       }
 
-      const [rdoProgressData, aditivoData, medicaoData, orcamentoItensTodos] = await Promise.all([
+      const [rdoProgressData, aditivoSessionsTodos, medicaoSessionsTodos, orcamentoItensTodos] = await Promise.all([
         supabase.rpc('get_rdo_progress_batch', { p_obra_ids: ids }),
-        supabase.from('aditivo_sessions').select('id, obra_id').in('obra_id', ids).eq('status', 'bloqueada'),
-        supabase.from('medicao_sessions')
-          .select('id, obra_id, sequencia, periodo_inicio, periodo_fim, data_vistoria, data_relatorio')
-          .in('obra_id', ids),
+        fetchAllPaged((from, to) =>
+          supabase.from('aditivo_sessions')
+            .select('id, obra_id')
+            .in('obra_id', ids)
+            .eq('status', 'bloqueada')
+            .order('id', { ascending: true })
+            .range(from, to)),
+        fetchAllPaged((from, to) =>
+          supabase.from('medicao_sessions')
+            .select('id, obra_id, sequencia, status, periodo_inicio, periodo_fim, data_vistoria, data_relatorio')
+            .in('obra_id', ids)
+            .order('id', { ascending: true })
+            .range(from, to)),
         fetchAllPaged((from, to) =>
           supabase.from('orcamento_items')
-            .select('obra_id, total_contrato, item, eh_administracao_local')
+            .select('obra_id, total_contrato, item, origem, eh_administracao_local')
             .in('obra_id', ids)
             .order('id', { ascending: true })
             .range(from, to)),
       ]);
 
+      const aditivoData = { data: aditivoSessionsTodos, error: null };
+      const medicaoData = { data: medicaoSessionsTodos, error: null };
       const orcamentoFinanceiroData: any = { data: orcamentoItensTodos, error: null };
 
       let aditivoItemsData: any = { data: [], error: null };

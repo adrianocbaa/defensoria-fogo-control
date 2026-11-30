@@ -104,11 +104,16 @@ function Content({ obra, onClose }: { obra: Obra; onClose: () => void }) {
   const { dados, loading: loadingFin } = useMedicoesFinanceiro(obra.id);
   const { data: rdoProgress = 0 } = useRdoProgressByObra(obra.id);
 
-  const valorInicial = dados.valorTotalOriginal || obra.valor || 0;
-  const valorAditivado = dados.totalAditivo || (obra as any).valor_aditivado || 0;
-  const valorFinal = dados.totalContrato || valorInicial + valorAditivado;
-  const valorExecutado = dados.valorAcumulado || obra.valorExecutado || 0;
-  const pctFinanceiro = valorFinal > 0 ? (valorExecutado / valorFinal) * 100 : 0;
+  const temDadosEstruturados = dados.temPlanilha;
+  const valorInicial = temDadosEstruturados ? dados.valorTotalOriginal : (obra.valor || 0);
+  const valorAditivado = temDadosEstruturados ? dados.totalAditivo : ((obra as any).valor_aditivado || 0);
+  const valorFinal = temDadosEstruturados ? dados.totalContrato : (valorInicial + valorAditivado);
+  const valorExecutado = (temDadosEstruturados || dados.marcos.length > 0)
+    ? dados.valorAcumulado
+    : (obra.valorExecutado || 0);
+  const pctFinanceiro = (temDadosEstruturados || dados.marcos.length > 0)
+    ? dados.percentualExecutado
+    : (valorFinal > 0 ? Math.min(100, Math.max(0, (valorExecutado / valorFinal) * 100)) : 0);
 
   // Prazo
   const inicio = obra.dataInicio ? new Date(obra.dataInicio) : null;

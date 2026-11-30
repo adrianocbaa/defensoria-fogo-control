@@ -139,7 +139,7 @@ export function AdminObrasEstatisticas() {
               .order('id', { ascending: true }).range(from, to)),
           fetchAllPaged((from, to) =>
             supabase.from('orcamento_items')
-              .select('obra_id, total_contrato, item, eh_administracao_local')
+              .select('obra_id, total_contrato, item, origem, eh_administracao_local')
               .in('obra_id', ids)
               .order('id', { ascending: true }).range(from, to)),
           fetchAllPaged((from, to) =>

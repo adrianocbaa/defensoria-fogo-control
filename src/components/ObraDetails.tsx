@@ -87,11 +87,16 @@ function ObraDetailsContent({ obra, onClose, loading }: { obra: Obra; onClose: (
   const { data: rdoProgress, isLoading: loadingRdo, isError: rdoError } = useRdoProgressByObra(obra.id, true);
   
   // Usar dados das medições se disponíveis, senão usar dados da obra
-  const valorInicial = dadosFinanceiros.valorTotalOriginal || (obra?.valor || 0);
-  const valorAditivado = dadosFinanceiros.totalAditivo || ((obra as any)?.valor_aditivado || 0);
-  const valorFinal = dadosFinanceiros.totalContrato || (valorInicial + valorAditivado); // Valor Final = Total do Contrato
-  const valorExecutado = dadosFinanceiros.marcos.length > 0 ? dadosFinanceiros.valorAcumulado : (obra?.valorExecutado || 0); // Valor Executado = Valor Acumulado
-  const percentualFinanceiro = valorFinal > 0 ? Math.min(100, Math.max(0, valorExecutado / valorFinal * 100)) : 0;
+  const temDadosEstruturados = dadosFinanceiros.temPlanilha;
+  const valorInicial = temDadosEstruturados ? dadosFinanceiros.valorTotalOriginal : (obra?.valor || 0);
+  const valorAditivado = temDadosEstruturados ? dadosFinanceiros.totalAditivo : ((obra as any)?.valor_aditivado || 0);
+  const valorFinal = temDadosEstruturados ? dadosFinanceiros.totalContrato : (valorInicial + valorAditivado); // Valor Final = Total do Contrato
+  const valorExecutado = (temDadosEstruturados || dadosFinanceiros.marcos.length > 0)
+    ? dadosFinanceiros.valorAcumulado
+    : (obra?.valorExecutado || 0); // Valor Executado = Valor Acumulado
+  const percentualFinanceiro = (temDadosEstruturados || dadosFinanceiros.marcos.length > 0)
+    ? dadosFinanceiros.percentualExecutado
+    : (valorFinal > 0 ? Math.min(100, Math.max(0, valorExecutado / valorFinal * 100)) : 0);
   const [anoFim, mesFim, diaFim] = obra.previsaoTermino?.slice(0, 10).split('-').map(Number) || [];
   const prazoFinal = anoFim && mesFim && diaFim ? new Date(anoFim, mesFim - 1, diaFim) : null;
   const hoje = new Date();

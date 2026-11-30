@@ -16,6 +16,7 @@ interface MedicaoFinanceira {
   percentualExecutado: number;
   valorPago: number;
   marcos: MedicaoMarco[];
+  temPlanilha: boolean;
 }
 
 export const useMedicoesFinanceiro = (obraId: string) => {
@@ -27,7 +28,8 @@ export const useMedicoesFinanceiro = (obraId: string) => {
     valorAcumulado: 0,
     percentualExecutado: 0,
     valorPago: 0,
-    marcos: []
+    marcos: [],
+    temPlanilha: false,
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -96,6 +98,7 @@ export const useMedicoesFinanceiro = (obraId: string) => {
           percentualExecutado: resultado.percentualExecutado,
           valorPago: resultado.valorAcumulado,
           marcos: resultado.marcos,
+          temPlanilha: resultado.temPlanilha,
         });
 
       } catch (err) {

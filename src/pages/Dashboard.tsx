@@ -26,6 +26,7 @@ import {
 } from '@/components/dashboard/ExecutiveSections';
 import { PlanoExpansaoResumo } from '@/components/plano-expansao/PlanoExpansaoResumo';
 import { useObras } from '@/hooks/useObras';
+import { useObrasValorPagoMap } from '@/hooks/useObrasValorPagoMap';
 import {
   formatCompactBRL,
   indicadoresHistoricos,
@@ -44,10 +45,25 @@ import {
 
 export default function Dashboard() {
   const { obras, loading, error, refetch } = useObras();
+  const obraIds = useMemo(() => obras.map((o) => o.id), [obras]);
+  const { data: financeiroMap } = useObrasValorPagoMap(obraIds);
   const [ano, setAno] = useState<string>('all');
   const [municipio, setMunicipio] = useState<string>('all');
   const [busca, setBusca] = useState('');
 
+  const obrasComFinanceiro = useMemo(() => {
+    if (!financeiroMap) return obras;
+    return obras.map((o) => {
+      const fin = financeiroMap[o.id];
+      if (!fin || (!fin.temPlanilha && !fin.temMedicoes)) return o;
+      return {
+        ...o,
+        valor: fin.temPlanilha ? fin.valorTotalOriginal : o.valor,
+        valor_aditivado: fin.temPlanilha ? fin.totalAditivo : o.valor_aditivado,
+        valorExecutado: fin.valorAcumulado,
+      };
+    });
+  }, [obras, financeiroMap]);
 
   const anos = useMemo(() => {
     const set = new Set<number>();
@@ -65,12 +81,12 @@ export default function Dashboard() {
 
   const filtradas = useMemo(
     () =>
-      obras.filter((o) => {
+      obrasComFinanceiro.filter((o) => {
         if (ano !== 'all' && String(o.dataInicio || '').slice(0, 4) !== ano) return false;
         if (municipio !== 'all' && o.municipio !== municipio) return false;
         return true;
       }),
-    [obras, ano, municipio]
+    [obrasComFinanceiro, ano, municipio]
   );
 
   const resumo = useMemo(() => resumirCarteira(filtradas), [filtradas]);

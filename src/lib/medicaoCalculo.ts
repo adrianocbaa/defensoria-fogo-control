@@ -7,7 +7,7 @@
 export interface OrcamentoItemFinanceiro {
   item: string;
   total_contrato: number;
-  origem?: string;
+  origem?: string | null;
   eh_administracao_local?: boolean | null;
 }
 
@@ -50,6 +50,7 @@ export interface ResultadoCalculoFinanceiro {
   valorAcumulado: number;          // soma das medições com lógica pct × total_contrato
   percentualExecutado: number;     // valorAcumulado / totalContrato × 100
   marcos: MarcoCalculado[];
+  temPlanilha: boolean;            // true quando há orçamento-base estruturado
 }
 
 /**
@@ -73,13 +74,22 @@ export function ehItemFolha(itemCode: string, todosItems: OrcamentoItemFinanceir
   return !todosItems.some(other => other.item.startsWith(prefix));
 }
 
+/**
+ * Verifica se um item pertence ao orçamento-base (exclui itens extracontratuais).
+ * Itens com origem='extracontratual' entram exclusivamente pelos aditivos bloqueados,
+ * nunca na base inicial do contrato — mesmo quando possuem total_contrato preenchido.
+ */
+export function ehItemOrcamentoBase(item: Pick<OrcamentoItemFinanceiro, 'origem'>): boolean {
+  return (item.origem ?? 'contratual') !== 'extracontratual';
+}
+
 /** Monta mapa item_code → total_contrato apenas para itens folha com valor > 0 */
 export function buildTotalContratoPorItem(
   orcItems: OrcamentoItemFinanceiro[]
 ): Map<string, number> {
   const map = new Map<string, number>();
   orcItems.forEach(oi => {
-    if (ehItemFolha(oi.item, orcItems) && Number(oi.total_contrato || 0) > 0) {
+    if (ehItemFolha(oi.item, orcItems) && ehItemOrcamentoBase(oi) && Number(oi.total_contrato || 0) > 0) {
       map.set(oi.item, Number(oi.total_contrato));
     }
   });
@@ -111,23 +121,29 @@ export function calcularFinanceiroMedicao(
   obraValorTotal: number,
   obraValorAditivado: number
 ): ResultadoCalculoFinanceiro {
-  // Total do orçamento (itens folha)
-  const totalContratoOrcamento = orcItems.reduce((sum, item) => {
-    if (ehItemFolha(item.item, orcItems)) {
-      return sum + Number(item.total_contrato || 0);
-    }
-    return sum;
-  }, 0);
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+
+  // Total do orçamento-base (apenas itens folha com origem !== 'extracontratual')
+  const totalContratoOrcamento = round2(
+    orcItems.reduce((sum, item) => {
+      if (ehItemFolha(item.item, orcItems) && ehItemOrcamentoBase(item)) {
+        return sum + Number(item.total_contrato || 0);
+      }
+      return sum;
+    }, 0)
+  );
 
   const temPlanilha = totalContratoOrcamento > 0;
 
   // Total de aditivos bloqueados
-  const totalAditivo = aditivoItems.reduce((sum, item) => sum + Number(item.total || 0), 0);
+  const totalAditivo = round2(
+    aditivoItems.reduce((sum, item) => sum + Number(item.total || 0), 0)
+  );
 
   // Total do contrato
   const totalContrato = temPlanilha
-    ? totalContratoOrcamento + totalAditivo
-    : obraValorTotal + obraValorAditivado;
+    ? round2(totalContratoOrcamento + totalAditivo)
+    : round2(obraValorTotal + obraValorAditivado);
 
   // Mapa para cálculo dos itens
   const totalContratoPorItem = buildTotalContratoPorItem(orcItems);
@@ -150,16 +166,16 @@ export function calcularFinanceiroMedicao(
   const ehFolhaNonAL = (itemCode: string) => folhasSet.has(itemCode) && !folhasAdminLocalSet.has(itemCode);
 
   // Total contratado de Administração Local (folhas marcadas como AL)
-  const totalContratoAL = orcItems.reduce((sum, oi) => {
-    return ehFolhaAL(oi.item) ? sum + Number(oi.total_contrato || 0) : sum;
-  }, 0);
+  const totalContratoAL = round2(
+    orcItems.reduce((sum, oi) => {
+      return ehFolhaAL(oi.item) && ehItemOrcamentoBase(oi) ? sum + Number(oi.total_contrato || 0) : sum;
+    }, 0)
+  );
   // Base não-AL do contrato para distribuir a AL proporcionalmente
   const totalContratoNonAL = Math.max(0, totalContratoOrcamento - totalContratoAL);
 
   // Soma serviços executados (não-AL) por sessão — usados como base do %
   const sessionsSorted = [...sessions].sort((a, b) => a.sequencia - b.sequencia);
-
-  const round2 = (v: number) => Math.round(v * 100) / 100;
 
   // Tolerância de fechamento GLOBAL: quando o valor executado total já está
   // praticamente igual ao contrato pós-aditivo (>= 99.9%), encosta no
@@ -299,5 +315,6 @@ export function calcularFinanceiroMedicao(
     valorAcumulado,
     percentualExecutado,
     marcos,
+    temPlanilha,
   };
 }

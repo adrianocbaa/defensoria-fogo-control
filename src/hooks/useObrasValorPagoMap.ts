@@ -6,9 +6,13 @@ import { fetchAllPaged } from '@/lib/supabasePaged';
 
 interface ValorPagoItem {
   obraId: string;
+  valorTotalOriginal: number;
+  totalAditivo: number;
   valorAcumulado: number;
   totalContrato: number;
   percentual: number;
+  temPlanilha: boolean;
+  temMedicoes: boolean;
 }
 
 /**
@@ -28,7 +32,7 @@ export function useObrasValorPagoMap(obraIds: string[]) {
         fetchAllPaged((from, to) =>
           supabase
             .from('medicao_sessions')
-            .select('id, obra_id, sequencia')
+            .select('id, obra_id, sequencia, status')
             .in('obra_id', obraIds)
             .order('id', { ascending: true })
             .range(from, to)),
@@ -107,9 +111,13 @@ export function useObrasValorPagoMap(obraIds: string[]) {
 
         result[obraId] = {
           obraId,
+          valorTotalOriginal: calc.totalContratoOrcamento,
+          totalAditivo: calc.totalAditivo,
           valorAcumulado: calc.valorAcumulado,
           totalContrato: calc.totalContrato,
           percentual: calc.percentualExecutado,
+          temPlanilha: calc.temPlanilha,
+          temMedicoes: calc.marcos.length > 0,
         };
       });
 
