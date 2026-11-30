@@ -14260,6 +14260,18 @@ export type Database = {
         Args: { _obra_id: string; _user_id: string }
         Returns: boolean
       }
+      orcamento_item_rdo_elegivel: {
+        Args: {
+          p_eh_administracao_local: boolean
+          p_item: string
+          p_obra_id: string
+        }
+        Returns: boolean
+      }
+      orcamento_item_sob_administracao: {
+        Args: { p_item: string; p_obra_id: string }
+        Returns: boolean
+      }
       org_can: { Args: { _feature: string; _org: string }; Returns: boolean }
       org_limit: { Args: { _key: string; _org: string }; Returns: number }
       recalculate_entitlements: { Args: { _org: string }; Returns: undefined }

@@ -1,3 +1,4 @@
+import { formatarAvancoFisico } from "@/lib/rdoElegibilidade";
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { X, MapPin, Calendar, Building2, Users, FileText, Image, Eye, Loader2, DollarSign, TrendingUp } from 'lucide-react';
@@ -205,7 +206,7 @@ function ObraDetailsContent({ obra, onClose, loading }: { obra: Obra; onClose: (
        <div className="grid grid-cols-3 gap-2 sm:gap-3" aria-label="Progresso da obra">
          <div className="min-w-0 space-y-2 border rounded-md p-2 sm:p-3">
            <p className="text-xs text-muted-foreground">Andamento físico</p>
-            <p className="text-base sm:text-lg font-semibold text-primary">{loadingRdo ? '…' : rdoError || rdoProgress == null ? 'Indisponível' : `${Math.min(100, Math.max(0, rdoProgress)).toFixed(2)}%`}</p>
+            <p className="text-base sm:text-lg font-semibold text-primary">{loadingRdo ? '…' : rdoError || rdoProgress == null ? 'Indisponível' : `${formatarAvancoFisico(rdoProgress)}%`}</p>
             <Progress value={rdoProgress == null ? 0 : Math.min(100, Math.max(0, rdoProgress))} color="blue" className="h-2" aria-label="Andamento físico" />
          </div>
          <div className="min-w-0 space-y-2 border rounded-md p-2 sm:p-3">
@@ -409,7 +410,7 @@ function ObraDetailsContent({ obra, onClose, loading }: { obra: Obra; onClose: (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-medium text-muted-foreground">Andamento da Obra:</span>
-                      <span className="text-lg font-semibold text-blue-600">{rdoProgress.toFixed(2)}%</span>
+                      <span className="text-lg font-semibold text-blue-600">{formatarAvancoFisico(rdoProgress)}%</span>
                     </div>
                     <Progress value={Math.min(rdoProgress, 100)} className="h-2" color="blue" />
                   </div>

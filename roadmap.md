@@ -111,3 +111,5 @@
 - [x] Testes: 13 novos (142 JS no total) cobrindo composição, DOCX/PDF, estados, perguntas, conclusão e bloqueio de valores digitados pela IA
 - [ ] Conferir na tela, logado, iniciar/converter laudo, fotos, assistente e emissão — bloqueado: login de teste indisponível no Supabase externo
 - [ ] Conferir textos-base com o laudo 006/2026 de Guarantã do Norte — aguarda o documento de referência (não anexado)
+
+- [x] Avanço físico RDO: regra única de elegibilidade (Administração fora do denominador), trigger/progresso/batch/público, UI e painel 2 casas

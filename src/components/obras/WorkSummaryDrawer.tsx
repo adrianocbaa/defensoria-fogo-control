@@ -1,3 +1,4 @@
+import { formatarAvancoFisico } from "@/lib/rdoElegibilidade";
 import { useNavigate } from 'react-router-dom';
 import { X, ChevronRight, MapPin, Menu as MenuIcon, Image as ImageIcon, FileText, Loader2, Eye } from 'lucide-react';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -334,7 +335,7 @@ function Content({ obra, onClose }: { obra: Obra; onClose: () => void }) {
                     <div className="mt-3 space-y-1">
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-home-muted">Andamento (RDO)</span>
-                        <span className="font-semibold text-blue-600">{rdoProgress.toFixed(2)}%</span>
+                        <span className="font-semibold text-blue-600">{formatarAvancoFisico(rdoProgress)}%</span>
                       </div>
                       <Progress value={Math.min(rdoProgress, 100)} className="h-1.5" color="blue" />
                     </div>

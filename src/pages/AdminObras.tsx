@@ -1,3 +1,4 @@
+import { formatarAvancoFisico } from "@/lib/rdoElegibilidade";
 import { useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
@@ -121,7 +122,7 @@ function ObraProgressCell({ obraId, rdo_habilitado, rdoProgresso, fallbackProgre
           <div className="relative flex-1 h-2 rounded-full bg-muted overflow-hidden">
             <div className="absolute left-0 top-0 h-full rounded-full bg-blue-500 transition-all" style={{ width: `${Math.min(rdoProgresso!, 100)}%` }} />
           </div>
-          <span className="text-xs font-medium w-10 text-right">{rdoProgresso!.toFixed(1)}%</span>
+          <span className="text-xs font-medium w-14 text-right">{formatarAvancoFisico(rdoProgresso)}%</span>
         </div>
       )}
       {hasMarcoes && (

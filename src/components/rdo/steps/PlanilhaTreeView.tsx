@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ChevronRight, ChevronDown, MessageSquare, AlertTriangle, Search, Filter, Lock } from "lucide-react";
 import { OrcamentoItem } from "@/hooks/useOrcamentoItems";
 import { cn } from "@/lib/utils";
+import { isSobAdministracao, isDescricaoAdministracao } from "@/lib/rdoElegibilidade";
 
 interface TreeNode extends OrcamentoItem {
   children: TreeNode[];
@@ -139,20 +140,6 @@ export function PlanilhaTreeView({
     setExpandedNodes(new Set());
   };
 
-  // Função recursiva para verificar se algum ancestral é "ADMINISTRAÇÃO"
-  const hasAdministracaoAncestor = (currentNode: TreeNode, allNodes: TreeNode[]): boolean => {
-    if (!currentNode.parent_code) return false;
-    
-    const parent = allNodes.find(n => n.item === currentNode.parent_code);
-    if (!parent) return false;
-    
-    if (parent.is_macro && parent.descricao.toLowerCase().includes('administração')) {
-      return true;
-    }
-    
-    return hasAdministracaoAncestor(parent, allNodes);
-  };
-
   // Função para coletar todos os nós em uma lista plana
   const flattenNodes = (nodes: TreeNode[]): TreeNode[] => {
     const result: TreeNode[] = [];
@@ -174,10 +161,9 @@ export function PlanilhaTreeView({
     const isExpanded = expandedNodes.has(node.item);
     const hasChildren = node.children.length > 0;
     const isMacro = node.is_macro;
-    const isAdministracaoMacro = isMacro && node.descricao.toLowerCase().includes('administração');
-    const isUnderAdministracao = !isMacro && hasAdministracaoAncestor(node, allFlatNodes);
-    // Bloquear edição de itens de Administração APENAS para Contratada
-    const isBlockedByAdministracao = isUnderAdministracao && isContratada;
+    const isAdministracaoMacro = isMacro && isDescricaoAdministracao(node.descricao);
+    // Mesma regra do banco (rdo_block_administracao): bloqueado para todos os perfis
+    const isBlockedByAdministracao = !isMacro && isSobAdministracao(node.item, allFlatNodes);
     // Bloquear edição de itens totalmente suprimidos (quantidade ajustada = 0)
     const isFullySuppressed = (node.quantidadeAjustada ?? node.quantidade) <= 0;
 
@@ -345,11 +331,11 @@ export function PlanilhaTreeView({
                   <TooltipTrigger asChild>
                     <div className="h-8 flex items-center justify-center gap-1 text-muted-foreground">
                       <Lock className="h-3 w-3" />
-                      <span className="text-xs">Bloqueado</span>
+                      <span className="text-xs">{isBlockedByAdministracao ? 'Fora do avanço físico' : 'Bloqueado'}</span>
                     </div>
                   </TooltipTrigger>
                   <TooltipContent>
-                    <p>{isContratada ? 'Itens de Administração: preenchimento exclusivo do Fiscal' : 'MACRO não recebe valores'}</p>
+                    <p>{isBlockedByAdministracao ? 'Item administrativo — não compõe o avanço físico do RDO.' : 'MACRO não recebe valores'}</p>
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
