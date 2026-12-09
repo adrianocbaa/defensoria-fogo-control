@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Tooltip, Polygon, Polyline, useMap } from 'react-leaflet';
-import MarkerClusterGroup from 'react-leaflet-cluster';
+import MarkerClusterGroup from '@/components/MarkerClusterGroup';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { type ObraStatus, type Obra } from '@/data/mockObras';
