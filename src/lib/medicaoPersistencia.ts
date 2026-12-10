@@ -70,3 +70,84 @@ export function medicaoTemLancamentos(
 export function lancamentoEhEstorno(d: LancamentoMedicao | null | undefined): boolean {
   return !!d && (num(d.qnt) < 0 || num(d.total) < 0);
 }
+
+// ---------------------------------------------------------------------------
+// Fluxo único de gravação da medição
+// ---------------------------------------------------------------------------
+
+export interface ItemMedicaoPayload extends ItemMedicaoPersistido {
+  item_code: string;
+}
+
+export interface ItemParaPayload {
+  id: number;
+  /** Código hierárquico do item (ex.: "1.1"). */
+  itemCode: string;
+  totalContratoAjustado: number;
+  quantidade: number;
+  /** Item folha de Administração Local: sempre gravado, mesmo zerado. */
+  alFolha: boolean;
+}
+
+/**
+ * Monta o que será gravado em `medicao_items` a partir dos dados FINAIS
+ * (Administração Local já recalculada). Itens de AL entram sempre, inclusive
+ * com zero, para que um valor antigo nunca sobreviva no banco.
+ */
+export function montarPayloadMedicao(
+  dadosFinais: Record<number, LancamentoMedicao | undefined> | null | undefined,
+  itens: ItemParaPayload[],
+): ItemMedicaoPayload[] {
+  const payload = new Map<string, ItemMedicaoPayload>();
+  for (const it of itens) {
+    const code = (it.itemCode || '').trim();
+    if (!code) continue;
+    const dados = dadosFinais?.[it.id];
+    if (!dados && !it.alFolha) continue;
+    payload.set(code, { item_code: code, ...montarItemPersistido(dados, it.totalContratoAjustado, it.quantidade) });
+  }
+  return Array.from(payload.values());
+}
+
+export interface PersistenciaMedicaoIO {
+  listarCodigos(): Promise<string[]>;
+  excluir(codes: string[]): Promise<void>;
+  gravar(payload: ItemMedicaoPayload[]): Promise<void>;
+  lerGravados(): Promise<{ item_code: string; qtd: number | string | null; total: number | string | null }[]>;
+  bloquear(): Promise<void>;
+}
+
+/**
+ * Ordem obrigatória: remove o que saiu da tela → grava → confere a gravação →
+ * só então bloqueia (o banco congela exatamente o que acabou de ser gravado).
+ * Qualquer falha interrompe antes do bloqueio.
+ */
+export async function executarPersistenciaMedicao({
+  payload,
+  bloquear,
+  io,
+}: {
+  payload: ItemMedicaoPayload[];
+  bloquear: boolean;
+  io: PersistenciaMedicaoIO;
+}): Promise<void> {
+  const codigos = new Set(payload.map(p => p.item_code.trim()));
+  const existentes = (await io.listarCodigos()).map(c => (c || '').trim()).filter(Boolean);
+  const excluir = Array.from(new Set(existentes)).filter(c => !codigos.has(c));
+  if (excluir.length > 0) await io.excluir(excluir);
+
+  if (payload.length > 0) await io.gravar(payload);
+
+  const gravados = new Map<string, { qtd: number; total: number }>();
+  for (const g of await io.lerGravados()) {
+    gravados.set((g.item_code || '').trim(), { qtd: num(g.qtd), total: num(g.total) });
+  }
+  for (const p of payload) {
+    const g = gravados.get(p.item_code.trim());
+    if (!g || Math.abs(g.total - p.total) > 0.005 || Math.abs(g.qtd - p.qtd) > 1e-6) {
+      throw new Error(`Gravação da medição não confirmada (item ${p.item_code}).`);
+    }
+  }
+
+  if (bloquear) await io.bloquear();
+}

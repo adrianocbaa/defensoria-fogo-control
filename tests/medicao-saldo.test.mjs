@@ -123,7 +123,7 @@ test('saldo com casas além de 2 não é escondido', () => {
 test('10. a tela usa a regra única e o banco tem a trava', () => {
   const tela = read('src/pages/Medicao.tsx');
   assert.ok(!/disponivel \+ 0\.005/.test(tela));
-  assert.ok(tela.includes('listarItensAcimaDoSaldo(medicaoId, medicao.dados)'));
+  assert.ok(tela.includes('listarItensAcimaDoSaldo(medicaoId, dadosFinais)'));
   assert.equal(tela.split('calcularLancamentoMedicao(').length - 1 >= 4, true);
   const mig = readdirSync(new URL('../supabase/migrations', import.meta.url))
     .map(f => read(`supabase/migrations/${f}`)).find(c => c.includes('medicao_items_validar_teto'));

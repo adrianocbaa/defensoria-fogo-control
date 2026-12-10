@@ -41,7 +41,8 @@ import { ExportMedicaoDialog } from '@/components/ExportMedicaoDialog';
 import { useObraActionLogs } from '@/hooks/useObraActionLogs';
 import { useMedicoesFinanceiro } from '@/hooks/useMedicoesFinanceiro';
 import { somarTotaisLiquidos } from '@/lib/medicaoCalculo';
-import { montarItemPersistido, itemPersistidoVazio, medicaoTemLancamentos, lancamentoEhEstorno } from '@/lib/medicaoPersistencia';
+import { medicaoTemLancamentos, lancamentoEhEstorno, montarPayloadMedicao, executarPersistenciaMedicao } from '@/lib/medicaoPersistencia';
+import { calcularDistribuicaoAL, type DadosMedicao } from '@/lib/medicaoAdministracaoLocal';
 import { type BaseSaldoItem, type ItemExcessoRDO, arredondarCentavos, saldoQuantidade, excedeSaldo, formatarSaldo, mensagemExcessoSaldo, calcularLancamentoMedicao, percentualAcumuladoExibicao, acumuladoExcedeTeto, limitarImportacaoRDO } from '@/lib/medicaoSaldo';
 import { truncar2, arredondar2, unitarioLiquido, totalItem, derivarUnitarioBruto } from '@/lib/precisao';
 
@@ -755,10 +756,8 @@ export function Medicao() {
       [medicaoId: number]: { [itemId: number]: { qnt: number; percentual: number; total: number } };
     };
   }) {
-    const round2 = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
-    const itensFolhaAL = items.filter(item => item.ehAdministracaoLocal && ehItemFolha(item.item));
-
-    if (itensFolhaAL.length === 0) {
+    // Regra única em src/lib/medicaoAdministracaoLocal.ts (exibição e gravação).
+    if (!items.some(item => item.ehAdministracaoLocal && ehItemFolha(item.item))) {
       return {
         dados: dadosBase,
         porcentagemExecucaoAcumulada: 0,
@@ -768,99 +767,31 @@ export function Medicao() {
       };
     }
 
-    let totalServicosExecutados = 0;
-
-    sessoesAnteriores.forEach(sesAnterior => {
-      items.forEach(item => {
-        if (!item.ehAdministracaoLocal && ehItemFolha(item.item)) {
-          totalServicosExecutados += dadosCalculadosPorSessao[sesAnterior.id]?.[item.id]?.total
-            ?? sesAnterior.dados[item.id]?.total
-            ?? 0;
-        }
-      });
-    });
-
-    items.forEach(item => {
-      if (!item.ehAdministracaoLocal && ehItemFolha(item.item)) {
-        totalServicosExecutados += dadosBase[item.id]?.total || 0;
-      }
-    });
-
-    const totalDoContrato = items
+    const itensFolha = items
       .filter(item => ehItemFolha(item.item))
-      .reduce((sum, item) => sum + calcularTotalContratoComAditivos(item, medicaoSeq), 0);
+      .map(item => {
+        const ehAL = !!item.ehAdministracaoLocal;
+        const qntAditivoAcum = ehAL
+          ? aditivos
+              .filter(a => a.bloqueada && (a.sequencia === undefined || a.sequencia <= medicaoSeq))
+              .reduce((sum, a) => sum + (a.dados[item.id]?.qnt || 0), 0)
+          : 0;
+        return {
+          id: item.id,
+          ehAdministracaoLocal: ehAL,
+          totalContratoAjustado: calcularTotalContratoComAditivos(item, medicaoSeq),
+          quantidadeAjustada: item.quantidade + qntAditivoAcum,
+        };
+      });
 
-    const totalAdministracaoLocal = itensFolhaAL
-      .reduce((sum, item) => sum + calcularTotalContratoComAditivos(item, medicaoSeq), 0);
-
-    if (totalServicosExecutados <= 0) {
-      return {
-        dados: dadosBase,
-        porcentagemExecucaoAcumulada: 0,
-        totalServicosExecutados,
-        recalculado: false,
-        mensagemErro: 'Nenhum serviço foi medido ainda. Insira valores de medição antes de calcular a administração local.',
-      };
-    }
-
-    const divisor = totalDoContrato - totalAdministracaoLocal;
-    if (divisor <= 0) {
-      return {
-        dados: dadosBase,
-        porcentagemExecucaoAcumulada: 0,
-        totalServicosExecutados,
-        recalculado: false,
-        mensagemErro: 'Erro no cálculo: Total do Contrato - Total Administração Local deve ser maior que zero.',
-      };
-    }
-
-    let porcentagemExecucaoAcumulada = Math.min(totalServicosExecutados / divisor, 1);
-    if (porcentagemExecucaoAcumulada >= 0.999) {
-      porcentagemExecucaoAcumulada = 1;
-    }
-
-    const novosDados = { ...dadosBase };
-
-    itensFolhaAL.forEach(item => {
-      const totalContratoAjustado = calcularTotalContratoComAditivos(item, medicaoSeq);
-      const qntAditivoAcum = aditivos
-        .filter(a => a.bloqueada && (a.sequencia === undefined || a.sequencia <= medicaoSeq))
-        .reduce((sum, a) => sum + (a.dados[item.id]?.qnt || 0), 0);
-      const quantidadeAjustada = item.quantidade + qntAditivoAcum;
-
-      const alAcumuladoAnteriorTotal = sessoesAnteriores.reduce((sum, sesAnterior) => {
-        return sum + (
-          dadosCalculadosPorSessao[sesAnterior.id]?.[item.id]?.total
-          ?? sesAnterior.dados[item.id]?.total
-          ?? 0
-        );
-      }, 0);
-
-      const alAcumuladoAnteriorQnt = sessoesAnteriores.reduce((sum, sesAnterior) => {
-        return sum + (
-          dadosCalculadosPorSessao[sesAnterior.id]?.[item.id]?.qnt
-          ?? sesAnterior.dados[item.id]?.qnt
-          ?? 0
-        );
-      }, 0);
-
-      const totalAcumuladoAL = porcentagemExecucaoAcumulada * totalContratoAjustado;
-      const qntAcumuladaAL = porcentagemExecucaoAcumulada * quantidadeAjustada;
-
-      novosDados[item.id] = {
-        qnt: qntAcumuladaAL - alAcumuladoAnteriorQnt,
-        percentual: porcentagemExecucaoAcumulada * 100,
-        total: round2(totalAcumuladoAL - alAcumuladoAnteriorTotal),
-      };
+    return calcularDistribuicaoAL({
+      itensFolha,
+      dadosBase,
+      dadosAnteriores: sessoesAnteriores.map(ses => ({
+        ...ses.dados,
+        ...(dadosCalculadosPorSessao[ses.id] || {}),
+      })),
     });
-
-    return {
-      dados: novosDados,
-      porcentagemExecucaoAcumulada,
-      totalServicosExecutados,
-      recalculado: true,
-      mensagemErro: null as string | null,
-    };
   }
 
   // Memoizar dados hierárquicos para performance usando mapa de filhos
@@ -1044,7 +975,7 @@ export function Medicao() {
     if (medicaoAtualData.bloqueada) return;
 
     const medicaoSeq = medicaoAtualData.id;
-    const sessoesAnterioresBloqueadas = medicoesFonte.filter(m => m.bloqueada && m.id < medicaoSeq);
+    const sessoesAnterioresBloqueadas = medicoesFonte.filter(m => m.id < medicaoSeq);
 
     const {
       dados,
@@ -3140,85 +3071,143 @@ export function Medicao() {
     setReimportarAditivoId(null);
   };
 
-  // Função para salvar medição (sem bloquear - para editores)
-  const salvarMedicao = async (medicaoId: number) => {
-    const medicao = medicoes.find(m => m.id === medicaoId);
-    if (!medicao || !obra) return;
+  // ---------------------------------------------------------------------
+  // FLUXO ÚNICO DE GRAVAÇÃO DA MEDIÇÃO
+  // Recalcula a Administração Local na hora (função síncrona, sem depender de
+  // effect/setState), monta o payload com os dados finais, valida o saldo,
+  // grava, confere e só então bloqueia. Usado por salvar, bloquear (todos os
+  // perfis), importação do RDO e última medição.
+  // ---------------------------------------------------------------------
+  const prepararDadosMedicaoParaPersistencia = (
+    medicaoId: number,
+    medicoesFonte: Medicao[] = medicoes,
+  ): DadosMedicao | null => {
+    const medicao = medicoesFonte.find(m => m.id === medicaoId);
+    if (!medicao) return null;
+    const { dados } = calcularDistribuicaoAdministracaoLocal({
+      medicaoSeq: medicaoId,
+      dadosBase: medicao.dados,
+      sessoesAnteriores: medicoesFonte.filter(m => m.id < medicaoId),
+      dadosCalculadosPorSessao: dadosHierarquicosMemoizados,
+    });
+    return dados;
+  };
 
-    // Verificar se há dados preenchidos
+  /**
+   * Devolve os dados finais gravados, ou null quando a validação barrou
+   * (o aviso já foi exibido). Erros de banco são lançados.
+   */
+  const persistirMedicao = async (
+    medicaoId: number,
+    opts: { bloquear: boolean; medicoesFonte?: Medicao[]; exigirLancamentos?: boolean; msgSemDados?: string },
+  ): Promise<DadosMedicao | null> => {
+    const fonte = opts.medicoesFonte ?? medicoes;
+    const medicao = fonte.find(m => m.id === medicaoId);
+    if (!medicao || !obra) return null;
+
+    // A. Administração Local recalculada com os dados mais atuais.
+    const dadosFinais = prepararDadosMedicaoParaPersistencia(medicaoId, fonte) ?? medicao.dados;
+
     // Lançamentos negativos (estornos) também contam como dados da medição.
-    const temDados = medicaoTemLancamentos(medicao.dados);
-
-    if (!temDados) {
-      toast.error('Não há dados para salvar.');
-      return;
+    if (opts.exigirLancamentos !== false && !medicaoTemLancamentos(dadosFinais)) {
+      toast.error(opts.msgSemDados || 'Não há dados para salvar.');
+      return null;
     }
 
-    // Bloqueio definitivo: nenhum item pode ultrapassar o saldo disponível.
-    const itensAcimaDoSaldo = listarItensAcimaDoSaldo(medicaoId, medicao.dados);
+    // B. Bloqueio definitivo: nenhum item pode ultrapassar o saldo disponível.
+    const itensAcimaDoSaldo = listarItensAcimaDoSaldo(medicaoId, dadosFinais);
     if (itensAcimaDoSaldo.length > 0) {
       toast.error(`Quantidade informada excede o saldo disponível do item:\n${itensAcimaDoSaldo.join('\n')}`);
-      return;
+      return null;
     }
 
+    const sessionId = medicao.sessionId;
+    if (!sessionId) {
+      toast.error('Sessão de medição inválida. Recarregue a página.');
+      return null;
+    }
+
+    const { data: authData } = await supabase.auth.getUser();
+    const userId = authData?.user?.id ?? null;
+
+    // C. Payload com TODOS os itens relevantes; AL entra sempre (inclusive zero).
+    const payload = montarPayloadMedicao(
+      dadosFinais,
+      items
+        .filter(item => !!item.item && !!item.item.trim())
+        .map(item => ({
+          id: item.id,
+          itemCode: item.item,
+          totalContratoAjustado: calcularTotalContratoComAditivos(item, medicaoId),
+          quantidade: item.quantidade || 0,
+          alFolha: !!item.ehAdministracaoLocal && ehItemFolha(item.item),
+        })),
+    );
+
+    if (opts.exigirLancamentos !== false && payload.length === 0) {
+      toast.error('Não há itens com quantidade para salvar.');
+      return null;
+    }
+
+    // D/E. Grava, confere a gravação e só então bloqueia.
+    await executarPersistenciaMedicao({
+      payload,
+      bloquear: opts.bloquear,
+      io: {
+        listarCodigos: async () => {
+          const { data, error } = await supabase
+            .from('medicao_items')
+            .select('item_code')
+            .eq('medicao_id', sessionId)
+            .limit(10000);
+          if (error) throw error;
+          return (data || []).map((it: any) => it.item_code || '');
+        },
+        excluir: async (codes) => {
+          const { error } = await supabase
+            .from('medicao_items')
+            .delete()
+            .eq('medicao_id', sessionId)
+            .in('item_code', codes);
+          if (error) throw error;
+        },
+        gravar: (itens) => upsertItems(sessionId, itens, userId),
+        lerGravados: async () => {
+          const { data, error } = await supabase
+            .from('medicao_items')
+            .select('item_code, qtd, total')
+            .eq('medicao_id', sessionId)
+            .limit(10000);
+          if (error) throw error;
+          return (data || []) as any[];
+        },
+        bloquear: () => blockSession(sessionId),
+      },
+    });
+
+    // Tela passa a refletir exatamente o que foi gravado.
+    setMedicoes(prevMedicoes =>
+      prevMedicoes.map(m =>
+        m.id === medicaoId
+          ? {
+              ...m,
+              dados: dadosFinais,
+              ...(opts.bloquear
+                ? { bloqueada: true, dataBloqueio: new Date().toISOString(), usuarioBloqueio: 'Usuário Atual' }
+                : {}),
+            }
+          : m
+      )
+    );
+
+    return dadosFinais;
+  };
+
+  // Função para salvar medição (sem bloquear)
+  const salvarMedicao = async (medicaoId: number) => {
     try {
-      if (!medicao.sessionId) {
-        toast.error('Sessão de medição inválida. Recarregue a página.');
-        return;
-      }
-
-      const { data: authData } = await supabase.auth.getUser();
-      const userId = authData?.user?.id ?? null;
-
-      const payload = Object.entries(medicao.dados)
-        .map(([itemIdStr, dados]) => {
-          const itemId = parseInt(itemIdStr);
-          const item = items.find(i => i.id === itemId);
-          if (!item || !item.item || !item.item.trim()) return null;
-
-          // Regra única: estornos (qtd/total negativos) são gravados com sinal,
-          // inclusive em item suprimido por aditivo (contrato ajustado = 0).
-          const totalContrato = calcularTotalContratoComAditivos(item, medicaoId);
-          return {
-            item_code: item.item.trim(),
-            ...montarItemPersistido(dados, totalContrato, item.quantidade || 0),
-          };
-        })
-        .filter(Boolean) as { item_code: string; qtd: number; pct: number; total: number }[];
-
-      if (payload.length === 0) {
-        toast.error('Não há itens com quantidade para salvar.');
-        return;
-      }
-
-      // Remover do banco quaisquer itens dessa medição que tenham sido apagados na interface
-      const { data: existingItems, error: existingError } = await supabase
-        .from('medicao_items')
-        .select('item_code')
-        .eq('medicao_id', medicao.sessionId);
-
-      if (existingError) throw existingError;
-
-      const payloadCodes = new Set(payload.map(p => p.item_code.trim()));
-      const existingCodes = new Set(
-        (existingItems || [])
-          .map((it: any) => (it.item_code || '').trim())
-          .filter((code: string) => !!code)
-      );
-
-      const codesToDelete = Array.from(existingCodes).filter(code => !payloadCodes.has(code));
-
-      if (codesToDelete.length > 0) {
-        const { error: deleteError } = await supabase
-          .from('medicao_items')
-          .delete()
-          .eq('medicao_id', medicao.sessionId)
-          .in('item_code', codesToDelete);
-
-        if (deleteError) throw deleteError;
-      }
-
-      await upsertItems(medicao.sessionId, payload, userId);
+      const dadosFinais = await persistirMedicao(medicaoId, { bloquear: false });
+      if (!dadosFinais) return;
 
       // Registrar ação no log
       if (obra) {
@@ -3232,57 +3221,32 @@ export function Medicao() {
     }
   };
 
-  // Função para bloquear medição (para editores)
-  const bloquearMedicao = async (medicaoId: number) => {
-    const medicao = medicoes.find(m => m.id === medicaoId);
-    if (!medicao || !obra) return;
-
-    // Verificar se há dados preenchidos
-    // Lançamentos negativos (estornos) também contam como dados da medição.
-    const temDados = medicaoTemLancamentos(medicao.dados);
-
-    if (!temDados) {
-      toast.error('Não é possível bloquear uma medição sem dados preenchidos.');
-      return;
-    }
-
+  // Salva e bloqueia: mesmo fluxo para todos os perfis (nunca bloqueia sem gravar).
+  const salvarEBloquearInterno = async (medicaoId: number, mensagemSucesso: string) => {
+    if (!obra) return;
     try {
-      if (!medicao.sessionId) {
-        toast.error('Sessão de medição inválida. Recarregue a página.');
-        return;
-      }
-
-      await blockSession(medicao.sessionId);
-
-      setMedicoes(prevMedicoes =>
-        prevMedicoes.map(m =>
-          m.id === medicaoId
-            ? {
-                ...m,
-                bloqueada: true,
-                dataBloqueio: new Date().toISOString(),
-                usuarioBloqueio: 'Usuário Atual',
-              }
-            : m
-        )
-      );
+      const dadosFinais = await persistirMedicao(medicaoId, {
+        bloquear: true,
+        msgSemDados: 'Não é possível bloquear uma medição sem dados preenchidos.',
+      });
+      if (!dadosFinais) return;
 
       // Registrar ação no log
       await logMedicaoBloqueada(obra.id, medicaoId);
 
-      toast.success('Medição bloqueada.');
-      
+      toast.success(mensagemSucesso);
+
       // Calcular valores financeiros corretos
       const valorTotalOriginalCorreto = items
         .filter(item => ehItemFolha(item.item) && item.origem !== 'extracontratual')
         .reduce((total, item) => total + item.valorTotal, 0);
-      
+
       const totalAditivoCorreto = aditivos
         .filter(a => a.bloqueada)
         .reduce((adSum, a) => {
           return adSum + items.reduce((itemSum, item) => itemSum + (a.dados[item.id]?.total || 0), 0);
         }, 0);
-      
+
       const totalContratoCorreto = valorTotalOriginalCorreto + totalAditivoCorreto;
 
       const resumoFinanceiro = {
@@ -3290,7 +3254,9 @@ export function Medicao() {
         valorTotalOriginal: valorTotalOriginalCorreto,
         totalAditivo: totalAditivoCorreto,
         totalContrato: totalContratoCorreto,
-        servicosExecutados: totalServicosExecutados,
+        servicosExecutados: medicaoId === medicaoAtual
+          ? somarTotaisLiquidos(items.filter(item => ehItemFolha(item.item)).map(item => dadosFinais[item.id]?.total))
+          : totalServicosExecutados,
         valorAcumulado: valorAcumuladoTotal,
       };
 
@@ -3298,113 +3264,15 @@ export function Medicao() {
       window.dispatchEvent(new CustomEvent('medicaoAtualizada', { detail: resumoFinanceiro }));
     } catch (error) {
       console.error('Erro ao bloquear medição:', error);
-      toast.error(`Erro ao bloquear medição: ${ (error as any)?.message || 'Tente novamente.'}`);
+      toast.error(`Erro ao salvar e bloquear medição: ${ (error as any)?.message || 'Tente novamente.'}`);
     }
   };
 
-  // Função para salvar e bloquear medição (mantido para admins)
-  const salvarEBloquearMedicao = async (medicaoId: number) => {
-    const medicao = medicoes.find(m => m.id === medicaoId);
-    if (!medicao || !obra) return;
+  // Bloquear medição (editores/fiscais): grava antes de bloquear.
+  const bloquearMedicao = (medicaoId: number) => salvarEBloquearInterno(medicaoId, 'Medição bloqueada.');
 
-    // Verificar se há dados preenchidos
-    // Lançamentos negativos (estornos) também contam como dados da medição.
-    const temDados = medicaoTemLancamentos(medicao.dados);
-
-    if (!temDados) {
-      toast.error('Não é possível bloquear uma medição sem dados preenchidos.');
-      return;
-    }
-
-    // Bloqueio definitivo: nenhum item pode ultrapassar o saldo disponível.
-    const itensAcimaDoSaldo = listarItensAcimaDoSaldo(medicaoId, medicao.dados);
-    if (itensAcimaDoSaldo.length > 0) {
-      toast.error(`Quantidade informada excede o saldo disponível do item:\n${itensAcimaDoSaldo.join('\n')}`);
-      return;
-    }
-
-    try {
-      if (!medicao.sessionId) {
-        toast.error('Sessão de medição inválida. Recarregue a página.');
-        return;
-      }
-
-      const { data: authData } = await supabase.auth.getUser();
-      const userId = authData?.user?.id ?? null;
-
-      const payload = Object.entries(medicao.dados)
-        .map(([itemIdStr, dados]) => {
-          const itemId = parseInt(itemIdStr);
-          const item = items.find(i => i.id === itemId);
-          if (!item || !item.item || !item.item.trim()) return null;
-
-          const totalContrato = calcularTotalContratoComAditivos(item, medicaoId);
-          const persistido = montarItemPersistido(dados, totalContrato, item.quantidade || 0);
-          // Ignora apenas registros sem efeito; estornos negativos são mantidos.
-          if (itemPersistidoVazio(persistido)) return null;
-          return {
-            item_code: item.item.trim(),
-            ...persistido,
-          };
-        })
-        .filter(Boolean) as { item_code: string; qtd: number; pct: number; total: number }[];
-
-      if (payload.length === 0) {
-        toast.error('Não há itens com quantidade para salvar.');
-        return;
-      }
-
-      await upsertItems(medicao.sessionId, payload, userId);
-      await blockSession(medicao.sessionId);
-
-      setMedicoes(prevMedicoes =>
-        prevMedicoes.map(m =>
-          m.id === medicaoId
-            ? {
-                ...m,
-                bloqueada: true,
-                dataBloqueio: new Date().toISOString(),
-                usuarioBloqueio: 'Usuário Atual',
-              }
-            : m
-        )
-      );
-
-      // Registrar ação no log
-      await logMedicaoBloqueada(obra.id, medicaoId);
-
-      toast.success('Medição publicada.');
-      // Calcular valores financeiros corretos
-      const valorTotalOriginalCorreto = items
-        .filter(item => ehItemFolha(item.item) && item.origem !== 'extracontratual')
-        .reduce((total, item) => total + item.valorTotal, 0);
-      
-      const totalAditivoCorreto = aditivos
-        .filter(a => a.bloqueada)
-        .reduce((adSum, a) => {
-          return adSum + items.reduce((itemSum, item) => itemSum + (a.dados[item.id]?.total || 0), 0);
-        }, 0);
-      
-      const totalContratoCorreto = valorTotalOriginalCorreto + totalAditivoCorreto;
-
-      const resumoFinanceiro = {
-        obraId: obra.id,
-        valorTotalOriginal: valorTotalOriginalCorreto,
-        totalAditivo: totalAditivoCorreto,
-        totalContrato: totalContratoCorreto,
-        servicosExecutados: totalServicosExecutados,
-        valorAcumulado: valorAcumuladoTotal,
-      };
-
-      localStorage.setItem(`resumo_financeiro_${obra.id}`, JSON.stringify(resumoFinanceiro));
-      window.dispatchEvent(new CustomEvent('medicaoAtualizada', { detail: resumoFinanceiro }));
-
-      
-    } catch (error) {
-      console.error('Erro ao salvar medição:', error);
-      toast.error(`Erro ao salvar medição no banco: ${ (error as any)?.message || 'Tente novamente.'}`);
-    }
-  };
+  // Salvar e bloquear medição (admins): mesmo fluxo.
+  const salvarEBloquearMedicao = (medicaoId: number) => salvarEBloquearInterno(medicaoId, 'Medição publicada.');
 
   // Função para reabrir medição (admins ou fiscais da obra)
   const reabrirMedicao = async (medicaoId: number) => {
@@ -3422,11 +3290,18 @@ export function Medicao() {
 
     try {
       await reopenSession(medicao.sessionId);
+      // Reaberta: recalcula a Administração Local na hora, com os valores atuais
+      // (não depende do effect, que não reage a mudanças em `medicoes`).
+      const medicoesReabertas = medicoes.map(m =>
+        m.id === medicaoId ? { ...m, bloqueada: false } : m
+      );
+      const dadosRecalculados = prepararDadosMedicaoParaPersistencia(medicaoId, medicoesReabertas) ?? medicao.dados;
       setMedicoes(prevMedicoes =>
         prevMedicoes.map(m =>
           m.id === medicaoId
             ? {
                 ...m,
+                dados: dadosRecalculados,
                 bloqueada: false,
                 dataBloqueio: undefined,
                 usuarioBloqueio: undefined
@@ -3751,63 +3626,17 @@ export function Medicao() {
       );
       setMedicoes(medicoesAtualizadas);
 
-      // Salvar no banco de dados
+      // Grava pelo fluxo único: Administração Local recalculada e persistida junto.
       if (medicaoAtualObj.sessionId) {
-        const payload = Object.entries(novoDados)
-          .map(([itemIdStr, valores]) => {
-            const itemId = parseInt(itemIdStr);
-            const item = items.find(i => i.id === itemId);
-            if (!item || !item.item || !item.item.trim()) return null;
-
-            return {
-              item_code: item.item.trim(),
-              qtd: Number(valores.qnt) || 0,
-              pct: Number(valores.percentual) || 0,
-              total: Number(valores.total) || 0
-            };
-          })
-          .filter((item): item is { item_code: string; qtd: number; pct: number; total: number } => {
-            if (!item) return false;
-            return item.qtd !== 0 || item.pct !== 0 || item.total !== 0;
-          });
-
-        const { data: existingItems, error: existingError } = await supabase
-          .from('medicao_items')
-          .select('item_code')
-          .eq('medicao_id', medicaoAtualObj.sessionId);
-
-        if (existingError) throw existingError;
-
-        const payloadCodes = new Set(payload.map(p => p.item_code.trim()));
-        const existingCodes = new Set(
-          (existingItems || [])
-            .map((it: any) => (it.item_code || '').trim())
-            .filter((code: string) => !!code)
-        );
-
-        const codesToDelete = Array.from(existingCodes).filter(code => !payloadCodes.has(code));
-
-        if (codesToDelete.length > 0) {
-          const { error: deleteError } = await supabase
-            .from('medicao_items')
-            .delete()
-            .eq('medicao_id', medicaoAtualObj.sessionId)
-            .in('item_code', codesToDelete);
-
-          if (deleteError) throw deleteError;
-        }
-
-        await upsertItems(medicaoAtualObj.sessionId, payload, userId);
+        const gravado = await persistirMedicao(medicaoAtual, {
+          bloquear: false,
+          medicoesFonte: medicoesAtualizadas,
+          exigirLancamentos: false,
+        });
+        if (!gravado) throw new Error('importacao-rdo-cancelada');
       }
 
       toast.success(`${itensAtualizados} itens importados do RDO com sucesso!`);
-
-      // Recalcular automaticamente a Administração Local após a importação,
-      // para que o valor de "Serviços Executados" já inclua a parcela proporcional
-      // da Admin. Local sem precisar desmarcar/remarcar manualmente.
-      if (items.some(i => i.ehAdministracaoLocal)) {
-        calcularEDistribuirAdministracaoLocal(true, medicoesAtualizadas);
-      }
       return itensComExcesso;
     } catch (error) {
       console.error('Erro ao importar dados do RDO:', (error as any)?.message || 'falha');
@@ -3871,54 +3700,17 @@ export function Medicao() {
       );
       setMedicoes(medicoesAtualizadas);
 
+      // Grava pelo fluxo único: Administração Local recalculada e persistida junto.
       if (medicaoAtualObj.sessionId) {
-        const payload = Object.entries(novoDados)
-          .map(([itemIdStr, valores]) => {
-            const itemId = parseInt(itemIdStr);
-            const item = items.find(i => i.id === itemId);
-            if (!item || !item.item || !item.item.trim()) return null;
-            return {
-              item_code: item.item.trim(),
-              qtd: Number(valores.qnt) || 0,
-              pct: Number(valores.percentual) || 0,
-              total: Number(valores.total) || 0,
-            };
-          })
-          .filter((p): p is { item_code: string; qtd: number; pct: number; total: number } => {
-            if (!p) return false;
-            return p.qtd !== 0 || p.pct !== 0 || p.total !== 0;
-          });
-
-        const { data: existingItems, error: existingError } = await supabase
-          .from('medicao_items')
-          .select('item_code')
-          .eq('medicao_id', medicaoAtualObj.sessionId);
-        if (existingError) throw existingError;
-
-        const payloadCodes = new Set(payload.map(p => p.item_code.trim()));
-        const existingCodes = new Set(
-          (existingItems || [])
-            .map((it: any) => (it.item_code || '').trim())
-            .filter((c: string) => !!c)
-        );
-        const codesToDelete = Array.from(existingCodes).filter(c => !payloadCodes.has(c));
-        if (codesToDelete.length > 0) {
-          const { error: deleteError } = await supabase
-            .from('medicao_items')
-            .delete()
-            .eq('medicao_id', medicaoAtualObj.sessionId)
-            .in('item_code', codesToDelete);
-          if (deleteError) throw deleteError;
-        }
-
-        await upsertItems(medicaoAtualObj.sessionId, payload, userId);
+        const gravado = await persistirMedicao(medicaoAtual, {
+          bloquear: false,
+          medicoesFonte: medicoesAtualizadas,
+          exigirLancamentos: false,
+        });
+        if (!gravado) return;
       }
 
       toast.success(`Última medição: ${atualizados} itens preenchidos com o saldo restante.`);
-
-      if (items.some(i => i.ehAdministracaoLocal)) {
-        calcularEDistribuirAdministracaoLocal(true, medicoesAtualizadas);
-      }
     } catch (error) {
       console.error('Erro ao preencher última medição:', error);
       toast.error('Erro ao preencher última medição');

@@ -124,3 +124,9 @@
 - [x] Alto Garças 12.4 corrigido (8,00/8,00, R$ 113,09, 100,00%)
 - [ ] Usuário: decidir se corrige os demais centavos históricos (43 itens em 7 obras, incluindo 10.27 e 14.2 de Alto Garças e o 1.1 de São Félix)
 - [ ] Conferir na tela, logado, digitação acima do saldo e importação do RDO — bloqueado: login de teste indisponível
+
+## Medição — Administração Local no salvar/bloquear (10/12/2026)
+- [x] Fluxo único de gravação: AL recalculada na hora, gravada e conferida antes do bloqueio (salvar, bloquear de todos os perfis, reabrir, RDO, última medição) — 9 testes JS
+- [ ] Conferir na tela, logado, salvar/bloquear/reabrir uma medição com AL — bloqueado: login de teste indisponível
+- [ ] Usuário: analisar medições antigas com AL zerada (1ª de Alto Garças e 1ª de São Félix)
+
