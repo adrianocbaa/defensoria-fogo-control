@@ -42,6 +42,7 @@ import { useObraActionLogs } from '@/hooks/useObraActionLogs';
 import { useMedicoesFinanceiro } from '@/hooks/useMedicoesFinanceiro';
 import { somarTotaisLiquidos } from '@/lib/medicaoCalculo';
 import { montarItemPersistido, itemPersistidoVazio, medicaoTemLancamentos, lancamentoEhEstorno } from '@/lib/medicaoPersistencia';
+import { type BaseSaldoItem, type ItemExcessoRDO, arredondarCentavos, saldoQuantidade, excedeSaldo, formatarSaldo, mensagemExcessoSaldo, calcularLancamentoMedicao, percentualAcumuladoExibicao, acumuladoExcedeTeto, limitarImportacaoRDO } from '@/lib/medicaoSaldo';
 import { truncar2, arredondar2, unitarioLiquido, totalItem, derivarUnitarioBruto } from '@/lib/precisao';
 
 import { readExcelFile, readCsvAsExcel, writeExcelFile } from '@/lib/excelUtils';
@@ -1104,6 +1105,48 @@ export function Medicao() {
     debouncersAditivoRef.current.set(key, timeout);
   };
 
+  // Base do saldo de um item folha numa medição: quantidade/valor contratual
+  // ajustados pelos aditivos vigentes e o acumulado das medições anteriores.
+  // Fonte única usada por digitação, salvamento, importação do RDO e última medição.
+  const obterBaseSaldo = (item: Item, medicaoId: number): BaseSaldoItem => {
+    const medicaoIndex = medicoes.findIndex(m => m.id === medicaoId);
+    let qtdAcumAnterior = 0;
+    let totalAcumAnterior = 0;
+    for (let i = 0; i < medicaoIndex; i++) {
+      const dh = dadosHierarquicosMemoizados[medicoes[i].id]?.[item.id];
+      if (dh) {
+        qtdAcumAnterior += dh.qnt || 0;
+        totalAcumAnterior += arredondarCentavos(dh.total || 0);
+      }
+    }
+    // Itens extracontratuais já trazem a quantidade do aditivo em item.quantidade.
+    const qntAditivoAcum = item.origem === 'extracontratual'
+      ? 0
+      : aditivos
+          .filter(a => a.bloqueada && (a.sequencia ?? 0) <= medicaoId)
+          .reduce((sum, a) => sum + (a.dados[item.id]?.qnt || 0), 0);
+    return {
+      qtdAjustada: (item.quantidade || 0) + qntAditivoAcum,
+      totalAjustado: calcularTotalContratoComAditivos(item, medicaoId),
+      qtdAcumAnterior,
+      totalAcumAnterior,
+    };
+  };
+
+  // Itens da medição cuja quantidade ultrapassa o saldo (bloqueiam salvar/finalizar).
+  const listarItensAcimaDoSaldo = (medicaoId: number, dadosMedicao: { [itemId: number]: { qnt: number } }) => {
+    const invalidos: string[] = [];
+    for (const [itemIdStr, dados] of Object.entries(dadosMedicao)) {
+      const item = items.find(i => i.id === parseInt(itemIdStr));
+      if (!item || !ehItemFolha(item.item) || item.ehAdministracaoLocal) continue;
+      const base = obterBaseSaldo(item, medicaoId);
+      if (excedeSaldo(dados.qnt, base)) {
+        invalidos.push(`${item.item} (${item.codigo}): saldo ${formatarSaldo(saldoQuantidade(base))} ${item.und || ''}, informado ${formatarSaldo(dados.qnt)}`);
+      }
+    }
+    return invalidos;
+  };
+
   // Função para atualizar dados de medição
   const atualizarMedicao = (itemId: number, medicaoId: number, campo: string, valor: string) => {
     // Verificar se a medição está bloqueada
@@ -1119,38 +1162,16 @@ export function Medicao() {
     const item = items.find(i => i.id === itemId);
     if (!item) return;
 
-    const medicaoIndex = medicoes.findIndex(m => m.id === medicaoId);
-    let qntAcumAnterior = 0;
-    for (let i = 0; i < medicaoIndex; i++) {
-      const dh = dadosHierarquicosMemoizados[medicoes[i].id];
-      if (dh && dh[itemId]) {
-        qntAcumAnterior += dh[itemId].qnt || 0;
-      }
-    }
+    // Regra única de teto (src/lib/medicaoSaldo.ts): saldo = quantidade ajustada − acumulado anterior.
+    const baseSaldo = obterBaseSaldo(item, medicaoId);
+    const quantidadeProjetoAjustada = baseSaldo.qtdAjustada;
 
-    // Para itens extracontratuais, a quantidade já está definida em item.quantidade
-    // (vinda da planilha do aditivo), então NÃO devemos somar novamente qntAditivoAcum
-    const ehExtracontratual = item.origem === 'extracontratual';
-    
-    // Considerar QNT adicionada pelos aditivos publicados anteriores a esta medição
-    // Apenas para itens contratuais originais (não extracontratuais)
-    const qntAditivoAcum = ehExtracontratual 
-      ? 0 
-      : aditivos
-          .filter(a => a.bloqueada && (a.sequencia ?? 0) <= medicaoId)
-          .reduce((sum, a) => sum + (a.dados[itemId]?.qnt || 0), 0);
-
-    const quantidadeProjetoAjustada = (item.quantidade || 0) + qntAditivoAcum;
-
-    const qntProposta = campo === 'percentual' 
+    const qntProposta = campo === 'percentual'
       ? (valorNumerico / 100) * quantidadeProjetoAjustada
       : valorNumerico;
 
-    const disponivel = quantidadeProjetoAjustada - qntAcumAnterior;
-    if (qntProposta > disponivel + 1e-9) {
-      toast.warning(
-        `Quantidade informada ultrapassa 100% do item. Disponível: ${disponivel.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Revise a medição.`
-      );
+    if (excedeSaldo(qntProposta, baseSaldo)) {
+      toast.error(mensagemExcessoSaldo(baseSaldo, item.und));
       return; // não aplica
     }
 
@@ -1168,9 +1189,11 @@ export function Medicao() {
 
           // Recalcular percentual e total automaticamente para a medição
           if (campo === 'qnt') {
-            const percentualCalculado = quantidadeProjetoAjustada > 0 ? (qntProposta / quantidadeProjetoAjustada) * 100 : 0;
-            novosDados[itemId].percentual = percentualCalculado;
-            novosDados[itemId].total = (percentualCalculado / 100) * calcularTotalContratoComAditivos(item, medicaoId);
+            // Valor derivado da quantidade; a parcela que fecha o item recebe o
+            // saldo financeiro restante (não unitário × quantidade arredondado de novo).
+            const lanc = calcularLancamentoMedicao(qntProposta, baseSaldo);
+            novosDados[itemId].percentual = lanc.percentual;
+            novosDados[itemId].total = lanc.total;
             // Estorno de item suprimido (contrato ajustado zerado): o valor também
             // deve ser estornado, proporcional ao preço unitário original.
             if (qntProposta < 0 && quantidadeProjetoAjustada <= 1e-9 && (item.quantidade || 0) > 0) {
@@ -1181,7 +1204,7 @@ export function Medicao() {
           } else if (campo === 'percentual') {
             const qntEquivalente = qntProposta;
             novosDados[itemId].qnt = qntEquivalente;
-            novosDados[itemId].total = (valorNumerico / 100) * calcularTotalContratoComAditivos(item, medicaoId);
+            novosDados[itemId].total = calcularLancamentoMedicao(qntEquivalente, baseSaldo).total;
           }
 
           return {
@@ -1835,7 +1858,7 @@ export function Medicao() {
 
         // Dados acumulados (até a maior medição)
         row['Acum_QNT'] = calcularQuantidadeAcumulada(item.id);
-        row['Acum_PCT'] = calcularPercentualAcumulado(item.id);
+        row['Acum_PCT'] = percentualAcumuladoExibicao(calcularPercentualAcumulado(item.id));
         row['Acum_TOTAL'] = calcularValorAcumuladoItem(item.id);
 
         exportData.push(row);
@@ -2268,7 +2291,7 @@ export function Medicao() {
 
         // Acumulado
         const acumTotal = calcularValorAcumuladoItem(item.id);
-        const acumPct = totalComAditivos > 0 ? (acumTotal / totalComAditivos) * 100 : 0;
+        const acumPct = percentualAcumuladoExibicao(totalComAditivos > 0 ? (acumTotal / totalComAditivos) * 100 : 0);
 
         htmlContent += `
           <tr class="${rowClass}">
@@ -3131,40 +3154,10 @@ export function Medicao() {
       return;
     }
 
-    // Hard guard: validar que nenhum item excede 100%
-    const medicaoIndex = medicoes.findIndex(m => m.id === medicaoId);
-    const itensInvalidos: { codigo: string; disponivel: number; digitado: number }[] = [];
-    for (const [itemIdStr, dados] of Object.entries(medicao.dados)) {
-      const itemId = parseInt(itemIdStr);
-      const item = items.find(i => i.id === itemId);
-        if (!item) continue;
-
-        let qntAcumAnterior = 0;
-        for (let i = 0; i < medicaoIndex; i++) {
-          const dh = dadosHierarquicosMemoizados[medicoes[i].id];
-          if (dh && dh[itemId]) {
-            qntAcumAnterior += dh[itemId].qnt || 0;
-          }
-        }
-        // Para itens extracontratuais, a quantidade já está definida em item.quantidade
-        const ehExtracontratual = item.origem === 'extracontratual';
-        const qntAditivoAcum = ehExtracontratual 
-          ? 0 
-          : aditivos
-              .filter(a => a.bloqueada && (a.sequencia ?? 0) <= medicaoId)
-              .reduce((sum, a) => sum + (a.dados[itemId]?.qnt || 0), 0);
-        const quantidadeProjetoAjustada = (item.quantidade || 0) + qntAditivoAcum;
-        const disponivel = quantidadeProjetoAjustada - qntAcumAnterior;
-        if (dados.qnt > disponivel + 0.005) {
-          itensInvalidos.push({ codigo: item.codigo, disponivel, digitado: dados.qnt });
-        }
-      }
-
-    if (itensInvalidos.length > 0) {
-      const lista = itensInvalidos
-        .map(it => `${it.codigo}: disponível ${it.disponivel.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, digitado ${it.digitado.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
-        .join('\n');
-      toast.error(`Itens ultrapassam 100% e impedem o salvamento:\n${lista}`);
+    // Bloqueio definitivo: nenhum item pode ultrapassar o saldo disponível.
+    const itensAcimaDoSaldo = listarItensAcimaDoSaldo(medicaoId, medicao.dados);
+    if (itensAcimaDoSaldo.length > 0) {
+      toast.error(`Quantidade informada excede o saldo disponível do item:\n${itensAcimaDoSaldo.join('\n')}`);
       return;
     }
 
@@ -3323,36 +3316,10 @@ export function Medicao() {
       return;
     }
 
-    // Hard guard: validar que nenhum item excede 100%
-    const medicaoIndex = medicoes.findIndex(m => m.id === medicaoId);
-    const itensInvalidos: { codigo: string; disponivel: number; digitado: number }[] = [];
-    for (const [itemIdStr, dados] of Object.entries(medicao.dados)) {
-      const itemId = parseInt(itemIdStr);
-      const item = items.find(i => i.id === itemId);
-        if (!item) continue;
-
-        let qntAcumAnterior = 0;
-        for (let i = 0; i < medicaoIndex; i++) {
-          const dh = dadosHierarquicosMemoizados[medicoes[i].id];
-          if (dh && dh[itemId]) {
-            qntAcumAnterior += dh[itemId].qnt || 0;
-          }
-        }
-        const qntAditivoAcum = aditivos
-          .filter(a => a.bloqueada && (a.sequencia ?? 0) <= medicaoId)
-          .reduce((sum, a) => sum + (a.dados[itemId]?.qnt || 0), 0);
-        const quantidadeProjetoAjustada = (item.quantidade || 0) + qntAditivoAcum;
-        const disponivel = quantidadeProjetoAjustada - qntAcumAnterior;
-        if (dados.qnt > disponivel + 0.005) {
-          itensInvalidos.push({ codigo: item.codigo, disponivel, digitado: dados.qnt });
-        }
-      }
-
-    if (itensInvalidos.length > 0) {
-      const lista = itensInvalidos
-        .map(it => `${it.codigo}: disponível ${it.disponivel.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, digitado ${it.digitado.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
-        .join('\n');
-      toast.error(`Itens ultrapassam 100% e impedem o salvamento:\n${lista}`);
+    // Bloqueio definitivo: nenhum item pode ultrapassar o saldo disponível.
+    const itensAcimaDoSaldo = listarItensAcimaDoSaldo(medicaoId, medicao.dados);
+    if (itensAcimaDoSaldo.length > 0) {
+      toast.error(`Quantidade informada excede o saldo disponível do item:\n${itensAcimaDoSaldo.join('\n')}`);
       return;
     }
 
@@ -3698,21 +3665,21 @@ export function Medicao() {
     }
   };
 
-  const importarDadosDoRDO = async (dadosImportados: { [itemCode: string]: number }) => {
+  const importarDadosDoRDO = async (dadosImportados: { [itemCode: string]: number }): Promise<ItemExcessoRDO[]> => {
     if (!id || !medicaoAtual) {
       toast.error('Selecione uma medição antes de importar do RDO');
-      return;
+      throw new Error('importacao-rdo-cancelada');
     }
 
     const medicaoAtualObj = medicoes.find(m => m.id === medicaoAtual);
     if (!medicaoAtualObj) {
       toast.error('Medição atual não encontrada');
-      return;
+      throw new Error('importacao-rdo-cancelada');
     }
 
     if (medicaoAtualObj.bloqueada) {
       toast.error('Não é possível importar para uma medição bloqueada');
-      return;
+      throw new Error('importacao-rdo-cancelada');
     }
 
     try {
@@ -3723,20 +3690,9 @@ export function Medicao() {
       const novoDados = { ...medicaoAtualObj.dados };
       let itensAtualizados = 0;
 
-      // Calcular quantidade acumulada anterior (de medições já bloqueadas) para cada item
-      const medicaoIndex = medicoes.findIndex(m => m.id === medicaoAtual);
-      const qntAcumAnteriorMap = new Map<number, number>();
-      for (let i = 0; i < medicaoIndex; i++) {
-        const dh = dadosHierarquicosMemoizados[medicoes[i].id];
-        if (!dh) continue;
-        Object.entries(dh).forEach(([idStr, val]: [string, any]) => {
-          const iid = parseInt(idStr);
-          qntAcumAnteriorMap.set(iid, (qntAcumAnteriorMap.get(iid) || 0) + (val.qnt || 0));
-        });
-      }
-
       const naoEncontrados: string[] = [];
       const naoFolhas: string[] = [];
+      const itensComExcesso: ItemExcessoRDO[] = [];
       Object.entries(dadosImportados).forEach(([itemCode, qtdExecutada]) => {
         // Priorizar match pelo código hierárquico (item) antes do código de banco,
         // para evitar que um item "banco" coincida com um código hierárquico de outro.
@@ -3755,37 +3711,31 @@ export function Medicao() {
           return;
         }
 
-        const ehExtracontratual = item.origem === 'extracontratual';
-        const qntAditivoAcum = ehExtracontratual
-          ? 0
-          : aditivos
-              .filter(a => a.bloqueada && (a.sequencia ?? 0) <= medicaoAtual)
-              .reduce((sum, a) => sum + (a.dados[item.id]?.qnt || 0), 0);
-        const quantidadeTotal = (item.quantidade || 0) + qntAditivoAcum;
-
-        const qntAcumAnterior = qntAcumAnteriorMap.get(item.id) || 0;
-        const disponivel = quantidadeTotal - qntAcumAnterior;
+        // Saldo atualizado do item (mesma regra da digitação manual).
+        const baseSaldo = obterBaseSaldo(item, medicaoAtual);
+        const disponivel = saldoQuantidade(baseSaldo);
 
         // Sem saldo (item suprimido/pago a maior): não sobrescrever o estorno já lançado.
         if (disponivel <= 1e-9 && lancamentoEhEstorno(novoDados[item.id])) return;
 
-        const qtdLimitada = Math.min(qtdExecutada, Math.max(0, disponivel));
+        // Nunca importa acima do saldo: o excedente fica fora e é listado ao usuário.
+        const { qtd: qtdLimitada, excedente } = limitarImportacaoRDO(qtdExecutada, baseSaldo);
+        if (excedente > 0) {
+          itensComExcesso.push({
+            item: item.item,
+            descricao: item.descricao || '',
+            unidade: item.und || '',
+            qtdRDO: qtdExecutada,
+            saldo: Math.max(0, disponivel),
+            qtdImportada: qtdLimitada,
+          });
+        }
 
-        const totalContratoItem = calcularTotalContratoComAditivos(item, medicaoAtual);
-
-        const percentual = quantidadeTotal > 0 ? Math.min(100, (qtdLimitada / quantidadeTotal) * 100) : 0;
-        // IMPORTANTE: calcular o total a partir do percentual × totalContrato (e não qtd × valorUnitario),
-        // pois em alguns itens o valor_unitario armazenado pode não refletir BDI/desconto corretamente,
-        // enquanto total_contrato é sempre a fonte de verdade. Igual à lógica de atualizarMedicao().
-        const valorTotal = (percentual / 100) * totalContratoItem;
-        const totalFinal = percentual >= 100 ? totalContratoItem : valorTotal;
-
-        console.log('[ImportRDO] OK', itemCode, '→ id:', item.id, 'qtd:', qtdLimitada, 'disp:', disponivel);
-
+        const lanc = calcularLancamentoMedicao(qtdLimitada, baseSaldo);
         novoDados[item.id] = {
-          qnt: qtdLimitada,
-          percentual,
-          total: totalFinal
+          qnt: lanc.qnt,
+          percentual: lanc.percentual,
+          total: lanc.total
         };
         itensAtualizados++;
       });
@@ -3858,9 +3808,11 @@ export function Medicao() {
       if (items.some(i => i.ehAdministracaoLocal)) {
         calcularEDistribuirAdministracaoLocal(true, medicoesAtualizadas);
       }
+      return itensComExcesso;
     } catch (error) {
-      console.error('Erro ao importar dados do RDO:', error);
-      toast.error('Erro ao importar dados do RDO');
+      console.error('Erro ao importar dados do RDO:', (error as any)?.message || 'falha');
+      // Repassa a falha: quem chamou desfaz o registro do período importado.
+      throw error;
     }
   };
 
@@ -3890,24 +3842,6 @@ export function Medicao() {
       const { data: authData } = await supabase.auth.getUser();
       const userId = authData?.user?.id ?? null;
 
-      // Acumulado anterior por item (medições anteriores na sequência)
-      const medicaoIndex = medicoes.findIndex(m => m.id === medicaoAtual);
-      const qntAcumAnteriorMap = new Map<number, number>();
-      const totalAcumAnteriorMap = new Map<number, number>();
-      for (let i = 0; i < medicaoIndex; i++) {
-        const dh = dadosHierarquicosMemoizados[medicoes[i].id];
-        if (dh) {
-          Object.entries(dh).forEach(([idStr, val]: [string, any]) => {
-            const iid = parseInt(idStr);
-            qntAcumAnteriorMap.set(iid, (qntAcumAnteriorMap.get(iid) || 0) + (val.qnt || 0));
-          });
-        }
-        Object.entries(medicoes[i].dados).forEach(([idStr, val]: [string, any]) => {
-          const iid = parseInt(idStr);
-          totalAcumAnteriorMap.set(iid, (totalAcumAnteriorMap.get(iid) || 0) + (val.total || 0));
-        });
-      }
-
       const novoDados: typeof medicaoAtualObj.dados = { ...medicaoAtualObj.dados };
       let atualizados = 0;
 
@@ -3915,16 +3849,8 @@ export function Medicao() {
         if (!ehItemFolha(item.item)) return;
         if (item.ehAdministracaoLocal) return; // AL é distribuída automaticamente
 
-        const ehExtracontratual = item.origem === 'extracontratual';
-        const qntAditivoAcum = ehExtracontratual
-          ? 0
-          : aditivos
-              .filter(a => a.bloqueada && (a.sequencia ?? 0) <= medicaoAtual)
-              .reduce((sum, a) => sum + (a.dados[item.id]?.qnt || 0), 0);
-
-        const quantidadeTotal = (item.quantidade || 0) + qntAditivoAcum;
-        const qntAcumAnterior = qntAcumAnteriorMap.get(item.id) || 0;
-        const disponivel = quantidadeTotal - qntAcumAnterior;
+        const baseSaldo = obterBaseSaldo(item, medicaoAtual);
+        const disponivel = saldoQuantidade(baseSaldo);
 
         if (disponivel <= 1e-9) {
           // Preserva estorno já lançado (ex.: item suprimido pago a maior antes).
@@ -3933,15 +3859,8 @@ export function Medicao() {
           return;
         }
 
-        const totalContratoItem = calcularTotalContratoComAditivos(item, medicaoAtual);
-        const percentual = quantidadeTotal > 0 ? (disponivel / quantidadeTotal) * 100 : 0;
-        // Se este período encerra o item (100%), usar o saldo de contrato remanescente
-        // para garantir que a soma das medições bata exatamente com o contrato.
-        const totalAcumAnteriorContrato = totalAcumAnteriorMap.get(item.id) || 0;
-        const saldoContrato = totalContratoItem - totalAcumAnteriorContrato;
-        const total = percentual >= 100 - 1e-9
-          ? saldoContrato
-          : (percentual / 100) * totalContratoItem;
+        // Fecha o item: o valor é o saldo financeiro restante do contrato do item.
+        const { percentual, total } = calcularLancamentoMedicao(disponivel, baseSaldo);
 
         novoDados[item.id] = { qnt: disponivel, percentual, total };
         atualizados++;
@@ -4754,6 +4673,8 @@ export function Medicao() {
                                   }}
                                   className="w-full h-6 text-xs font-mono text-right border-0 bg-transparent p-1"
                                   step="0.01"
+                                  max={Math.max(0, saldoQuantidade(obterBaseSaldo(item, medicaoAtual)))}
+                                  title={`Saldo disponível: ${formatarSaldo(saldoQuantidade(obterBaseSaldo(item, medicaoAtual)))} ${item.und || ''}`}
                                   disabled={medicaoAtualObj.bloqueada || !canEdit}
                                 />
                               ) : (
@@ -4809,9 +4730,24 @@ export function Medicao() {
                             )}
                           </TableCell>
                           <TableCell className="bg-purple-100 border border-purple-300 p-1">
-                            <div className="text-center font-mono text-xs px-1">
-                              {calcularPercentualAcumulado(item.id).toFixed(2)}%
-                            </div>
+                            {(() => {
+                              // Exibição limitada a 100%; excesso real (dado histórico) fica sinalizado.
+                              const pctReal = calcularPercentualAcumulado(item.id);
+                              const excedeReal = !!medicaoAtual && ehItemFolha(item.item) && !item.ehAdministracaoLocal &&
+                                acumuladoExcedeTeto(
+                                  calcularQuantidadeAcumulada(item.id),
+                                  calcularValorAcumuladoItem(item.id),
+                                  obterBaseSaldo(item, medicaoAtual),
+                                );
+                              return (
+                                <div
+                                  className={`text-center font-mono text-xs px-1 ${excedeReal ? 'text-destructive font-semibold' : ''}`}
+                                  title={excedeReal ? 'Acumulado acima do contrato ajustado do item — revisar os lançamentos anteriores.' : undefined}
+                                >
+                                  {percentualAcumuladoExibicao(pctReal).toFixed(2)}%{excedeReal ? ' !' : ''}
+                                </div>
+                              );
+                            })()}
                           </TableCell>
                           <TableCell className="bg-purple-100 border border-purple-300 p-1">
                             <div className="text-right font-mono text-xs px-1">

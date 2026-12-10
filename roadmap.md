@@ -118,3 +118,9 @@
 - [ ] Conferir textos-base com o laudo 006/2026 de Guarantã do Norte — aguarda o documento de referência (não anexado)
 
 - [x] Avanço físico RDO: regra única de elegibilidade (Administração fora do denominador), trigger/progresso/batch/público, UI e painel 2 casas
+
+## Medição — teto por item (10/12/2026)
+- [x] Regra única de saldo por item (tela + banco), última parcela fecha no saldo, RDO lista excedentes e não duplica período — 14 testes JS + 16 verificações no banco
+- [x] Alto Garças 12.4 corrigido (8,00/8,00, R$ 113,09, 100,00%)
+- [ ] Usuário: decidir se corrige os demais centavos históricos (43 itens em 7 obras, incluindo 10.27 e 14.2 de Alto Garças e o 1.1 de São Félix)
+- [ ] Conferir na tela, logado, digitação acima do saldo e importação do RDO — bloqueado: login de teste indisponível

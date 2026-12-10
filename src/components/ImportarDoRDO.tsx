@@ -9,6 +9,7 @@ import { ptBR } from 'date-fns/locale';
 import { Loader2, Calendar, Info } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
+import { type ItemExcessoRDO, formatarSaldo } from '@/lib/medicaoSaldo';
 import {
   Popover,
   PopoverContent,
@@ -19,7 +20,8 @@ import { Calendar as CalendarComponent } from "@/components/ui/calendar";
 interface ImportarDoRDOProps {
   obraId: string;
   medicaoId: string;
-  onImportar: (dados: { [itemCode: string]: number }) => Promise<void>;
+  /** Importa respeitando o saldo e devolve os itens cujo RDO excede o saldo (não importados acima do teto). */
+  onImportar: (dados: { [itemCode: string]: number }) => Promise<ItemExcessoRDO[]>;
   onFechar: () => void;
 }
 
@@ -34,6 +36,7 @@ export function ImportarDoRDO({ obraId, medicaoId, onImportar, onFechar }: Impor
   const [erro, setErro] = useState('');
   const [periodosImportados, setPeriodosImportados] = useState<PeriodoImportado[]>([]);
   const [loadingPeriodos, setLoadingPeriodos] = useState(true);
+  const [itensComExcesso, setItensComExcesso] = useState<ItemExcessoRDO[] | null>(null);
 
   // Buscar períodos já importados para esta obra
   useEffect(() => {
@@ -194,11 +197,10 @@ export function ImportarDoRDO({ obraId, medicaoId, onImportar, onFechar }: Impor
         dadosImportados[codigo] = valor;
       });
 
-      await onImportar(dadosImportados);
-
-      // Registrar o período importado apenas após a importação concluir com sucesso
+      // Registra o período ANTES de lançar: o banco recusa período sobreposto,
+      // então duas importações do mesmo RDO nunca duplicam a execução.
       const { data: { user } } = await supabase.auth.getUser();
-      const { error: insertError } = await supabase
+      const { data: registro, error: insertError } = await supabase
         .from('medicao_rdo_imports')
         .insert({
           obra_id: obraId,
@@ -206,10 +208,31 @@ export function ImportarDoRDO({ obraId, medicaoId, onImportar, onFechar }: Impor
           data_inicio: dataInicio,
           data_fim: dataFim,
           user_id: user?.id
-        });
+        })
+        .select('id')
+        .single();
 
-      if (insertError) {
-        console.error('Erro ao registrar período importado:', insertError);
+      if (insertError || !registro) {
+        setErro('Este período já foi importado do RDO (ou não pôde ser registrado). Nada foi lançado.');
+        return;
+      }
+
+      let excessos: ItemExcessoRDO[] = [];
+      try {
+        excessos = await onImportar(dadosImportados);
+      } catch (importError) {
+        // Falhou ao lançar: libera o período para nova tentativa.
+        await supabase.from('medicao_rdo_imports').delete().eq('id', registro.id);
+        throw importError;
+      }
+
+      if (excessos.length > 0) {
+        // Não fecha: o usuário precisa ver o que ficou fora por falta de saldo.
+        setPeriodosImportados(prev => [...prev, { data_inicio: dataInicio, data_fim: dataFim }]);
+        setDateRange(undefined);
+        setItensComExcesso(excessos);
+        toast.warning(`${excessos.length} item(ns) do RDO excedem o saldo e não foram importados acima do contrato.`);
+        return;
       }
 
       toast.success(
@@ -218,7 +241,7 @@ export function ImportarDoRDO({ obraId, medicaoId, onImportar, onFechar }: Impor
 
       onFechar();
     } catch (error) {
-      console.error('Erro ao importar do RDO:', error);
+      console.error('Erro ao importar do RDO:', (error as any)?.message || 'falha');
       setErro('Erro ao importar dados do RDO. Tente novamente.');
     } finally {
       setCarregando(false);
@@ -226,6 +249,55 @@ export function ImportarDoRDO({ obraId, medicaoId, onImportar, onFechar }: Impor
   };
 
   const sobreposicaoAtual = verificarSobreposicao();
+
+  if (itensComExcesso) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Info className="h-5 w-5" />
+            Itens bloqueados por excesso de saldo
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <Alert variant="destructive">
+            <AlertDescription>
+              A quantidade do RDO é maior que o saldo disponível nestes itens. Foi lançado apenas o saldo;
+              o excedente não entrou na medição. Revise o RDO ou o aditivo do item.
+            </AlertDescription>
+          </Alert>
+          <div className="max-h-72 overflow-y-auto rounded border text-xs">
+            <table className="w-full">
+              <thead className="bg-muted sticky top-0">
+                <tr>
+                  <th className="p-2 text-left">Item</th>
+                  <th className="p-2 text-right">RDO</th>
+                  <th className="p-2 text-right">Saldo</th>
+                  <th className="p-2 text-right">Lançado</th>
+                </tr>
+              </thead>
+              <tbody>
+                {itensComExcesso.map(it => (
+                  <tr key={it.item} className="border-t">
+                    <td className="p-2">
+                      <span className="font-mono font-medium">{it.item}</span>{' '}
+                      <span className="text-muted-foreground">{it.descricao.slice(0, 60)}</span>
+                    </td>
+                    <td className="p-2 text-right font-mono">{formatarSaldo(it.qtdRDO)} {it.unidade}</td>
+                    <td className="p-2 text-right font-mono">{formatarSaldo(it.saldo)}</td>
+                    <td className="p-2 text-right font-mono">{formatarSaldo(it.qtdImportada)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex justify-end">
+            <Button onClick={onFechar}>Entendi</Button>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Card>
