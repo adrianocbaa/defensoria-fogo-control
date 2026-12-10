@@ -18,7 +18,7 @@ import { avalErrorMessage } from '@/lib/avaliacao/errors';
 import { fmtDateTime } from '@/lib/avaliacao/labels';
 import { buildLaudoDocxBlob, buildLaudoPdf, foundationFrom, resolveTokens, snapAmostra, type LaudoData } from '@/lib/avaliacao/laudoPdf';
 import { ESTADO_LABEL, LAYOUT_DIF, buildDifDraft, difDocxBlob, difPdf, estadoTopico, numerar, type EstadoTopico } from '@/lib/avaliacao/laudoDif';
-import { LaudoAssistente } from './laudo/LaudoAssistente';
+import { ID_VERSOES_ANTERIORES, LaudoAssistente } from './laudo/LaudoAssistente';
 import { LaudoCapa } from './laudo/LaudoCapa';
 import { LaudoMidias } from './laudo/LaudoMidias';
 
@@ -349,8 +349,8 @@ export function LaudoBlock({ ctx }: { ctx: AvaliacaoCtx }) {
           </Card>
         </div>
 
-        <aside className="space-y-4" aria-label="Assistente e fontes">
-          {isDif && secao && <LaudoAssistente avaliacaoId={av.id} secao={secao} fatos={fatos} canEdit={canEdit} dirty={dirty} onChanged={ctx.refresh} onVerContexto={setVerContexto} />}
+        <aside className="space-y-4" aria-label="Acompanhamento do tópico">
+          {isDif && secao && <LaudoAssistente avaliacaoId={av.id} secao={secao} rotulo={Number(secao.nivel ?? 1) === 0 ? 'Página inicial (quadro-resumo)' : rotulo(secao)} fatos={fatos} tokens={d.tokens} conclusao={contexto.data?.conclusao ?? []} canEdit={canEdit} dirty={dirty} onChanged={ctx.refresh} onVerContexto={setVerContexto} />}
           {!isDif && <div className="rounded-lg border p-3 space-y-2">
             <p className="flex items-center gap-1.5 text-sm font-medium"><Bot className="h-4 w-4" aria-hidden />Assistente de redação</p>
             <p className="text-xs text-muted-foreground">A IA só propõe texto com os fatos registrados. Não calcula, não decide e não altera dados protegidos. Você revisa e aprova.</p>
@@ -383,7 +383,7 @@ export function LaudoBlock({ ctx }: { ctx: AvaliacaoCtx }) {
             ))}</ul>
           </div>}
 
-          <div className="rounded-lg border p-3 space-y-2">
+          <div id={ID_VERSOES_ANTERIORES} tabIndex={-1} className="rounded-lg border p-3 space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <p className="flex items-center gap-1.5 text-sm font-medium"><History className="h-4 w-4" aria-hidden />Versões anteriores</p>
             {(side.data?.hist ?? []).length === 0 ? <p className="text-xs text-muted-foreground">Sem versões anteriores desta seção.</p> : (
               <ul className="space-y-2">{side.data!.hist.map((h) => (

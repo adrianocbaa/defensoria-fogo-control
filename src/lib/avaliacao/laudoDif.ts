@@ -9,6 +9,7 @@ import { db, rpc } from './api';
 
 export { LAYOUT_DIF, MIDIA_CATEGORIAS } from '../../../supabase/functions/_shared/avaliacao/laudoDif.ts';
 export * from '../../../supabase/functions/_shared/avaliacao/laudoSecoes.ts';
+export * from './laudoAssistente';
 
 export async function buildDifDraft(laudoVersaoId: string): Promise<DocModel> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

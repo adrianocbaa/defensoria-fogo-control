@@ -130,3 +130,7 @@
 - [ ] Conferir na tela, logado, salvar/bloquear/reabrir uma medição com AL — bloqueado: login de teste indisponível
 - [ ] Usuário: analisar medições antigas com AL zerada (1ª de Alto Garças e 1ª de São Félix)
 
+
+## Avaliações — Assistente do tópico em janela ampla (10/12/2026)
+- [x] Lateral com card compacto (situação + "Abrir assistente"), Versões anteriores e Fontes do texto mantidas; janela ampla em 3 etapas (informações disponíveis, perguntas pendentes, texto sugerido) reutilizando respostas, conversa, propostas e histórico — 11 testes JS + simulação da janela em computador e celular; frontend aguarda Publish → Update
+- [ ] Conferir na tela, logado, a janela do assistente em um laudo real — bloqueado: login de teste indisponível no Supabase externo
