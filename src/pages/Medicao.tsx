@@ -44,7 +44,8 @@ import { somarTotaisLiquidos } from '@/lib/medicaoCalculo';
 import { medicaoTemLancamentos, lancamentoEhEstorno, montarPayloadMedicao, executarPersistenciaMedicao } from '@/lib/medicaoPersistencia';
 import { calcularDistribuicaoAL, type DadosMedicao } from '@/lib/medicaoAdministracaoLocal';
 import { type BaseSaldoItem, type ItemExcessoRDO, arredondarCentavos, saldoQuantidade, excedeSaldo, formatarSaldo, mensagemExcessoSaldo, calcularLancamentoMedicao, percentualAcumuladoExibicao, acumuladoExcedeTeto, limitarImportacaoRDO } from '@/lib/medicaoSaldo';
-import { truncar2, arredondar2, unitarioLiquido, totalItem, derivarUnitarioBruto } from '@/lib/precisao';
+import { arredondar2 } from '@/lib/precisao';
+import { prepararPlanilha, confirmarPrecos, calcularPrecoLinha, precoContratual, type ReferenciaPlanilha } from '@/lib/precoPlanilha';
 
 import { readExcelFile, readCsvAsExcel, writeExcelFile } from '@/lib/excelUtils';
 import { generatePdfFromElementAutoPage } from '@/lib/pdfExport';
@@ -75,6 +76,7 @@ interface Item {
   und: string;
   quantidade: number;
   valorUnitario: number;
+  referencia?: ReferenciaPlanilha;
   valorUnitarioBruto?: number; // Unitário original da planilha (sem desconto)
 
   valorTotal: number;
@@ -245,7 +247,7 @@ export function Medicao() {
         .from('orcamento_items')
         .select('*')
         .eq('obra_id', id)
-        .order('ordem', { ascending: true });
+        .order('ordem', { ascending: true }).limit(10000);
 
       if (orcamentoError) throw orcamentoError;
 
@@ -262,6 +264,7 @@ export function Medicao() {
             descricao: item.descricao,
             und: item.unidade,
             quantidade: item.quantidade,
+            referencia: item.referencia_planilha,
             valorUnitario: item.valor_unitario,
             valorUnitarioBruto: Number((item as any).valor_unitario_bruto ?? 0) || undefined,
 
@@ -919,50 +922,15 @@ export function Medicao() {
   // Percentual de desconto do contrato (0 quando não houver)
   const pctDescontoObra = Number(obra?.percentual_desconto ?? 0) || 0;
 
-  // Base ÚNICA de precisão: unitário bruto guardado + desconto aplicado aqui.
-  // Contrato, aditivo e medição usam exatamente este mesmo valor.
-  const obterValorUnitarioPrecisoItem = (item: Item) => {
-    const bruto = Number(item.valorUnitarioBruto || 0);
-    if (Math.abs(bruto) > 1e-12) {
-      return unitarioLiquido(bruto, pctDescontoObra);
-    }
-
-    // Fallback legado (itens importados antes do unitário bruto existir)
-    const quantidade = Number(item.quantidade || 0);
-    const totalBase = Math.abs(Number(item.totalContrato || 0)) > 0
-      ? Number(item.totalContrato || 0)
-      : Number(item.valorTotal || 0);
-
-    if (Math.abs(quantidade) > 1e-12 && Math.abs(totalBase) > 0) {
-      return totalBase / quantidade;
-    }
-
-    return Number(item.valorUnitario || 0);
-  };
-
-  // Unitário BRUTO do item (base da planilha). Fallback: reverte o desconto do líquido.
-  const obterUnitarioBrutoItem = (item: Item) => {
-    const bruto = Number(item.valorUnitarioBruto || 0);
-    if (Math.abs(bruto) > 1e-12) return bruto;
-    const liquido = obterValorUnitarioPrecisoItem(item);
-    return pctDescontoObra > 0 ? liquido / (1 - pctDescontoObra / 100) : liquido;
-  };
-
-
-
-
-  const obterValorUnitarioCalculoAditivo = (
-    item: Item,
-    dadosAtuais: { qnt: number; percentual: number; total: number; valorUnitario?: number }
-  ) => {
-    const valorUnitarioItem = obterValorUnitarioPrecisoItem(item);
-    if (Math.abs(valorUnitarioItem) > 1e-12) return valorUnitarioItem;
-
-    if (Math.abs(Number(dadosAtuais.qnt || 0)) > 1e-12 && Math.abs(Number(dadosAtuais.total || 0)) > 0) {
-      return Number(dadosAtuais.total || 0) / Number(dadosAtuais.qnt || 0);
-    }
-
-    return Number(dadosAtuais.valorUnitario || 0);
+  // Mesma referência para edição e importação. Mantém o critério quantitativo
+  // anterior da supressão integral; não altera os saldos das medições.
+  const baseDoAditivo = (item: Item, sequencia: number, excluir?: number, fonte = aditivos) => {
+    const anteriores = fonte.filter(a => a.id !== excluir && a.bloqueada && (a.sequencia ?? 0) <= sequencia);
+    return {
+      ...precoContratual(item),
+      qtdAnterior: anteriores.reduce((q, a) => q + (a.dados[item.id]?.qnt || 0), item.quantidade),
+      totalAnterior: anteriores.reduce((t, a) => t + (a.dados[item.id]?.total || 0), item.valorTotal),
+    };
   };
 
   // Função para calcular e distribuir Administração Local
@@ -1195,52 +1163,13 @@ export function Medicao() {
             if (item) {
               novosDados[itemId].percentual = calcularPercentual(valorNumerico, item.quantidade);
               
-              // Saldo acumulado (qtd e total) deste item considerando o orçamento
-              // original + todos os outros aditivos com sequência <= a do aditivo atual.
-              const seqAtual = aditivo.sequencia ?? 0;
-              const qtdAcumOutros = prevAditivos.reduce((sum, a) => {
-                if (a.id === aditivoId) return sum;
-                if ((a.sequencia ?? 0) > seqAtual) return sum;
-                return sum + Number(a.dados[itemId]?.qnt || 0);
-              }, 0);
-              const totalAcumOutros = prevAditivos.reduce((sum, a) => {
-                if (a.id === aditivoId) return sum;
-                if ((a.sequencia ?? 0) > seqAtual) return sum;
-                return sum + Number(a.dados[itemId]?.total || 0);
-              }, 0);
-              const qtdAcumAnterior = item.quantidade + qtdAcumOutros;
-              const totalAcumAnterior = item.valorTotal + totalAcumOutros;
-              
-              // SUPRESSÃO EXATA: quando o aditivo zera a quantidade acumulada do
-              // item, forçar o total = -totalAcumAnterior para garantir saldo
-              // exato (sem resíduo de centavos por arredondamento de preço unit.).
-              const ehSupressaoExata = qtdAcumAnterior > 0
-                && Math.abs(valorNumerico + qtdAcumAnterior) < 1e-6;
-              
-              const valorUnitarioAditivo = obterValorUnitarioCalculoAditivo(item, dadosAtuais);
-              
-              if (ehSupressaoExata) {
-                novosDados[itemId].total = -totalAcumAnterior;
-                if (valorUnitarioAditivo > 0) {
-                  novosDados[itemId].valorUnitario = valorUnitarioAditivo;
-                } else {
-                  novosDados[itemId].valorUnitario = obterValorUnitarioPrecisoItem(item);
-                }
-              } else if (valorUnitarioAditivo > 0) {
-                // Total pela regra da planilha: TRUNCAR(qtd × bruto) × (1 - desconto)
-                novosDados[itemId].total = totalItem(valorNumerico, obterUnitarioBrutoItem(item), pctDescontoObra);
-                novosDados[itemId].valorUnitario = valorUnitarioAditivo; // Preservar
-              } else {
-                // Para itens sem valor unitário específico salvo no aditivo,
-                // derivar o valor unitário preciso do total/quantidade do item-base.
-                const valorUnitarioPreciso = obterValorUnitarioPrecisoItem(item);
-                novosDados[itemId].total = totalItem(valorNumerico, obterUnitarioBrutoItem(item), pctDescontoObra);
-                novosDados[itemId].valorUnitario = valorUnitarioPreciso;
-              }
-
+              const base = baseDoAditivo(item, aditivo.sequencia ?? 0, aditivoId, prevAditivos);
+              const linha = calcularPrecoLinha(valorNumerico, pctDescontoObra, base.preco, base);
+              novosDados[itemId].total = linha.total;
+              novosDados[itemId].valorUnitario = linha.valor_unitario;
             }
           }
-          
+
           return {
             ...aditivo,
             dados: novosDados
@@ -1251,69 +1180,54 @@ export function Medicao() {
     );
   };
 
-  // Persistir aditivo atual no Supabase
+  // Gravar o total exibido, sem recalcular lançamentos antigos ao navegar por TAB.
+  const gravarAditivo = async (ad: Aditivo) => {
+    if (!ad.sessionId || ad.bloqueada) throw Error('Aditivo não disponível para edição.');
+    const avisos: string[] = [];
+    const zeroCodes: string[] = [];
+    const payload = items.flatMap(it => {
+      const d = ad.dados[it.id];
+      if (!d) return [];
+      const item_code = it.item.trim();
+      if (!d.qnt && !d.percentual && !d.total) { zeroCodes.push(item_code); return []; }
+      const base = baseDoAditivo(it, ad.sequencia ?? 0, ad.id);
+      if (!(base.preco > 0)) throw Error(`Item ${item_code}: confira o preço bruto antes de salvar.`);
+      if (base.estimado) avisos.push(`${item_code}: preço estimado ou possivelmente reconstruído (${base.preco}). Confira o original.`);
+      const valores = calcularPrecoLinha(d.qnt, pctDescontoObra, base.preco, base);
+      if (Math.abs(valores.total - d.total) > 1e-8) {
+        throw Error(`Item ${item_code}: total exibido ${d.total} diverge do cálculo ${valores.total}. Revise o lançamento antes de salvar.`);
+      }
+      return [{ item_code, qtd: d.qnt, pct: d.percentual, ...valores }];
+    });
+    if (!confirmarPrecos(avisos)) return false;
+    const { data, error } = await supabase.from('aditivo_sessions').select('status').eq('id', ad.sessionId).eq('obra_id', id).single();
+    if (error || data?.status !== 'aberta') throw Error('Aditivo não está aberto. Recarregue a obra.');
+    await upsertAditivoItems(ad.sessionId, payload, null, zeroCodes);
+    const { data: gravados, error: falha } = await supabase.from('aditivo_items')
+      .select('item_code, qtd, total, valor_unitario_bruto').eq('aditivo_id', ad.sessionId).limit(10000);
+    const porCodigo = new Map(gravados?.map(x => [x.item_code.trim(), x]));
+    if (falha || gravados.length !== payload.length || payload.some(p => {
+      const salvo = porCodigo.get(p.item_code);
+      return !salvo || salvo.qtd !== p.qtd || salvo.total !== p.total || salvo.valor_unitario_bruto !== p.valor_unitario_bruto;
+    })) throw Error('Gravação do aditivo não confirmada. Recarregue a obra antes de bloquear.');
+    return true;
+  };
+
   const salvarAditivo = async (aditivoLocalId: number) => {
     const ad = aditivos.find(a => a.id === aditivoLocalId);
-    if (!ad || !ad.sessionId) {
-      toast.error('Aditivo inválido');
-      return;
-    }
+    if (!ad) return;
     try {
-      const zeroCodes: string[] = [];
-      const payload = items.reduce((arr, it) => {
-        const d = ad.dados[it.id];
-        if (!d) return arr;
-        // CORREÇÃO: Considerar valores diferentes de zero (positivos OU negativos para supressões)
-        const hasData = (d.qnt ?? 0) !== 0 || (d.percentual ?? 0) !== 0 || (d.total ?? 0) !== 0;
-        if (!hasData) { zeroCodes.push(it.item.trim()); return arr; }
-        arr.push({ 
-          item_code: it.item.trim(), 
-          qtd: d.qnt || 0, 
-          pct: d.percentual || 0, 
-          total: truncar2(d.total || 0),
-          valor_unitario: d.valorUnitario || 0, // Unitário líquido do aditivo
-          valor_unitario_bruto: Number(it.valorUnitarioBruto || 0), // Base bruta compartilhada com o contrato
-        });
-        return arr;
-      }, [] as { item_code: string; qtd: number; pct: number; total: number; valor_unitario?: number; valor_unitario_bruto?: number }[]);
-
-
-      await upsertAditivoItems(ad.sessionId, payload, null, zeroCodes);
-      toast.success(`${ad.nome} salvo com sucesso!`);
+      if (await gravarAditivo(ad)) toast.success(`${ad.nome} salvo com sucesso!`);
     } catch (e) {
-      console.error(e);
-      toast.error('Erro ao salvar aditivo');
+      toast.error(e instanceof Error ? e.message : 'Erro ao salvar aditivo');
     }
   };
 
-  // Salvar e publicar (bloquear) aditivo
   const publicarAditivo = async (aditivoLocalId: number) => {
     const ad = aditivos.find(a => a.id === aditivoLocalId);
-    if (!ad || !ad.sessionId) {
-      toast.error('Aditivo inválido');
-      return;
-    }
+    if (!ad?.sessionId) return;
     try {
-      const zeroCodes: string[] = [];
-      const payload = items.reduce((arr, it) => {
-        const d = ad.dados[it.id];
-        if (!d) return arr;
-        // CORREÇÃO: Considerar valores diferentes de zero (positivos OU negativos para supressões)
-        const hasData = (d.qnt ?? 0) !== 0 || (d.percentual ?? 0) !== 0 || (d.total ?? 0) !== 0;
-        if (!hasData) { zeroCodes.push(it.item.trim()); return arr; }
-        arr.push({ 
-          item_code: it.item.trim(), 
-          qtd: d.qnt || 0, 
-          pct: d.percentual || 0, 
-          total: truncar2(d.total || 0),
-          valor_unitario: d.valorUnitario || 0, // Unitário líquido do aditivo
-          valor_unitario_bruto: Number(it.valorUnitarioBruto || 0), // Base bruta compartilhada com o contrato
-        });
-        return arr;
-      }, [] as { item_code: string; qtd: number; pct: number; total: number; valor_unitario?: number; valor_unitario_bruto?: number }[]);
-
-
-      await upsertAditivoItems(ad.sessionId, payload, null, zeroCodes);
+      if (!await gravarAditivo(ad)) return;
       await blockAditivoSession(ad.sessionId);
       setAditivos(prev => prev.map(a => a.id === aditivoLocalId ? { ...a, bloqueada: true } : a));
       
@@ -1325,7 +1239,7 @@ export function Medicao() {
       toast.success('Aditivo publicado.');
     } catch (e) {
       console.error(e);
-      toast.error('Erro ao publicar aditivo');
+      toast.error(e instanceof Error ? e.message : 'Erro ao publicar aditivo');
     }
   };
 
@@ -1622,44 +1536,6 @@ export function Medicao() {
     return numerosExistentes.length + 1;
   };
 
-  // Helpers para importação extracontratual
-  const normalizeHeader = (s: any) => String(s || '')
-    .normalize('NFD').replace(/\p{Diacritic}/gu, '')
-    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-
-  const parseNumber = (v: any) => {
-    if (typeof v === 'number') return v;
-    if (v == null) return 0;
-    const str = String(v).toString().trim();
-    if (!str) return 0;
-    
-    // Remove símbolos de moeda e espaços
-    let cleaned = str.replace(/[R$\s]/g, '');
-    
-    // Detectar formato automaticamente baseado na posição dos separadores
-    const lastComma = cleaned.lastIndexOf(',');
-    const lastDot = cleaned.lastIndexOf('.');
-    
-    if (lastComma > lastDot) {
-      // Formato brasileiro: 1.234,56 (vírgula é decimal)
-      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
-    } else if (lastDot > lastComma) {
-      // Formato americano: 1,234.56 (ponto é decimal)
-      cleaned = cleaned.replace(/,/g, '');
-    }
-    // Se só tem um tipo de separador, parseFloat lida corretamente
-    
-    // Remove qualquer caractere não numérico restante (exceto ponto e sinal)
-    cleaned = cleaned.replace(/[^0-9.-]/g, '');
-    
-    const parsed = parseFloat(cleaned);
-    return isNaN(parsed) ? 0 : parsed;
-  };
-
-  // removed remap helpers: no remapping per user decision
-
-
-  // Confirmação do modal de Novo Aditivo
   // Função para exportar planilha de medição em XLS com seleção de medições
   const handleExportarPlanilhaXLS = async (selectedMedicoes: number[], apenasItensAcima: boolean) => {
     if (!obra) return;
@@ -2321,12 +2197,69 @@ export function Medicao() {
     }
   };
 
+  const [versaoArquivo, setVersaoArquivo] = useState(0);
+  const prepararArquivoAditivo = async (file: File, sequencia: number, excluir?: number) => {
+    const rows = file.name.toLowerCase().endsWith('.csv')
+      ? await readCsvAsExcel(await file.text()) : await readExcelFile(await file.arrayBuffer());
+    const bases = new Map(items.map(it => [it.item.trim(), baseDoAditivo(it, sequencia, excluir)]));
+    const { itens, avisos } = prepararPlanilha(rows, pctDescontoObra, 0, bases);
+    const ordem = items.reduce((max, it) => Math.max(max, it.ordem || 0), 0);
+    const novos = itens.filter(it => !bases.has(it.item)).map((it, i) => ({
+      item: it.item, codigo: it.codigo, banco: it.banco, descricao: it.descricao, unidade: it.und,
+      quantidade: it.quantidade, valor_unitario: it.valorUnitario, valor_unitario_bruto: it.valorUnitarioBruto,
+      valor_total: it.valorTotal, valor_total_sem_desconto: it.valorTotalSemDesconto,
+      nivel: it.item.split('.').length, ordem: ordem + i + 1, referencia_planilha: it.referencia,
+    }));
+    const linhas = itens.filter(it => it.folha && it.quantidade !== 0 && !items.some(x => x.item.startsWith(it.item + '.'))).map(it => ({
+      item_code: it.item, qtd: it.quantidade, pct: 0, total: it.valorTotal,
+      valor_unitario: it.valorUnitario, valor_unitario_bruto: it.valorUnitarioBruto, referencia_planilha: it.referencia,
+    }));
+    if (!linhas.length) throw Error('Não há itens com quantidade para importar.');
+    if (!confirmarPrecos(avisos)) return null;
+    return { novos, linhas };
+  };
+
+  const gravarArquivoAditivo = async (sessao: string, arquivo: Awaited<ReturnType<typeof prepararArquivoAditivo>>) => {
+    const { error } = await supabase.rpc('importar_itens_aditivo', {
+      p_obra: id, p_sessao: sessao, p_novos: arquivo.novos, p_linhas: arquivo.linhas,
+    });
+    if (error) throw Error('Importação não gravada. Confira o estado do termo, os códigos e as permissões.');
+    // Não recarregar outras medições/termos: podem conter edições ainda não salvas.
+    const novos: Item[] = arquivo.novos.map(r => ({
+      id: stableIdForRow(r.item, r.codigo, r.ordem), item: r.item, codigo: r.codigo,
+      descricao: r.descricao, und: r.unidade, banco: r.banco, ordem: r.ordem, nivel: r.nivel,
+      quantidade: r.quantidade, valorUnitario: r.valor_unitario, valorUnitarioBruto: r.valor_unitario_bruto,
+      valorTotal: r.valor_total, valorTotalSemDesconto: r.valor_total_sem_desconto, referencia: r.referencia_planilha,
+      origem: 'extracontratual', totalContrato: 0, importado: true, ehAdministracaoLocal: false,
+      aditivo: { qnt: 0, percentual: 0, total: 0 },
+    }));
+    const ids = new Map([...items, ...novos].map(it => [it.item.trim(), it.id]));
+    const dados: Aditivo['dados'] = {};
+    for (const linha of arquivo.linhas) {
+      dados[ids.get(linha.item_code)] = { qnt: linha.qtd, percentual: linha.pct, total: linha.total, valorUnitario: linha.valor_unitario };
+    }
+    setItems(prev => [...prev, ...novos]);
+    setAditivos(prev => prev.map(ad => ad.sessionId === sessao ? { ...ad, dados } : ad));
+    setVersaoArquivo(v => v + 1);
+    toast.success(`Planilha importada: ${arquivo.linhas.length} lançamentos.`);
+  };
+
   const confirmarNovoAditivo = async ({ extracontratual, file, sequenciaEfetiva, temAditivoPrazo, diasAditivoPrazo }: { extracontratual: boolean; file?: File | null; sequenciaEfetiva: number; temAditivoPrazo: boolean; diasAditivoPrazo: number; }) => {
     if (!id) {
       toast.error('Obra inválida');
       return;
     }
 
+    let arquivo: Awaited<ReturnType<typeof prepararArquivoAditivo>>;
+    if (extracontratual && file) {
+      try {
+        arquivo = await prepararArquivoAditivo(file, sequenciaEfetiva);
+        if (!arquivo) return;
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : 'Confira o arquivo.');
+        return;
+      }
+    }
     // PRIMEIRO criar sessão do aditivo no Supabase (evita duplicação por double-click)
     let newSession;
     try {
@@ -2425,636 +2358,28 @@ export function Medicao() {
       await logAditivoCriado(obra.id, numeroAditivo);
     }
 
-    if (!extracontratual || !file) {
+    if (!arquivo) {
       toast.success(`Aditivo ${numeroAditivo} criado.`);
       return;
     }
-
-
     try {
-      // 2) Ler planilha (.xlsx ou .csv)
-      let rows: any[][];
-      if (file.name.toLowerCase().endsWith('.csv')) {
-        const text = await file.text();
-        rows = await readCsvAsExcel(text);
-      } else {
-        const buf = await file.arrayBuffer();
-        rows = await readExcelFile(buf);
-      }
-      if (!rows || rows.length < 2) throw new Error('Planilha vazia');
-
-      // 3) Detectar se primeira linha é cabeçalho ou dados
-      const primeiraLinha = rows[0];
-      let headerRowIndex = 0;
-      let hasHeader = false;
-      
-      // Verificar se primeira linha parece ser cabeçalho (contém texto descritivo comum)
-      if (primeiraLinha && primeiraLinha.length > 0) {
-        const primeiroItem = String(primeiraLinha[0] || '').toLowerCase().trim();
-        const segundoItem = String(primeiraLinha[1] || '').toLowerCase().trim();
-        
-        // Se primeira coluna contém palavras como "item", "código" ou segunda coluna contém "descrição"
-        hasHeader = primeiroItem.includes('item') || primeiroItem.includes('codigo') || 
-                   segundoItem.includes('descricao') || segundoItem.includes('descrição');
-      }
-      
-      // Usar percentual de desconto da obra (cadastrado na importação inicial)
-      const descontoObra = pctDescontoObra / 100;
-      // Desconto aplicado pela regra central (trunca só o total do item)
-      const aplicarDesconto = (totalSemDesconto: number) =>
-        truncar2(totalSemDesconto * (1 - descontoObra));
-
-      
-      let idx;
-      if (hasHeader) {
-        // Mapear cabeçalhos normalmente - novo formato de 9 colunas
-        const header = rows[0].map(h => normalizeHeader(h));
-        idx = {
-          item: header.findIndex(h => h && h === 'item'),
-          codigo: header.findIndex(h => h && h === 'codigo'),
-          banco: header.findIndex(h => h && h === 'banco'),
-          descricao: header.findIndex(h => h && h === 'descricao'),
-          und: header.findIndex(h => h && (h === 'und' || h === 'unidade')),
-          quant: header.findIndex(h => h && h.startsWith('quant')),
-          valorUnit: header.findIndex(h => h && h === 'valor unit'),
-          valorUnitBDI: header.findIndex(h => h && (h.includes('valor unit com bdi') || h.includes('valor unitario com bdi'))),
-          totalSemDesconto: header.findIndex(h => h && (h.includes('total sem desconto') || h.includes('valor total') || h === 'total')),
-        };
-        
-        // Validar cabeçalhos obrigatórios
-        const camposObrigatorios = ['item', 'codigo', 'descricao', 'und', 'quant', 'totalSemDesconto'];
-        const camposFaltantes = camposObrigatorios.filter(campo => idx[campo as keyof typeof idx] === -1);
-        
-        if (camposFaltantes.length > 0) {
-          const cabecalhosDetectados = header.filter(h => h && h.trim()).join(', ');
-          const faltantesTexto = camposFaltantes.map(campo => {
-            switch(campo) {
-              case 'totalSemDesconto': return 'Total sem Desconto';
-              default: return campo.charAt(0).toUpperCase() + campo.slice(1);
-            }
-          }).join(', ');
-          
-          throw new Error(`Cabeçalho inválido. Faltando: ${faltantesTexto}. Encontrado: ${cabecalhosDetectados || 'nenhum cabeçalho válido'}.`);
-        }
-        
-        headerRowIndex = 1;
-      } else {
-        // Sem cabeçalho: mapear por posição - novo formato de 9 colunas
-        // A: Item, B: Código, C: Banco, D: Descrição, E: Und, F: Quant, G: Valor Unit, H: Valor Unit com BDI, I: Total sem Desconto
-        idx = {
-          item: 0,              // Coluna A - item
-          codigo: 1,            // Coluna B - código
-          banco: 2,             // Coluna C - banco
-          descricao: 3,         // Coluna D - descrição
-          und: 4,               // Coluna E - unidade
-          quant: 5,             // Coluna F - quantidade
-          valorUnit: 6,         // Coluna G - valor unitário
-          valorUnitBDI: 7,      // Coluna H - valor unitário com BDI
-          totalSemDesconto: 8,  // Coluna I - total sem desconto
-        };
-        
-        // Procurar a primeira linha com ao menos 9 colunas (pula títulos como 'EXTRACONTRATUAL', se houver)
-        const candidateIndex = rows.findIndex(r => Array.isArray(r) && r.length >= 9);
-        if (candidateIndex === -1) {
-          const cols = primeiraLinha ? primeiraLinha.length : 0;
-          throw new Error(`Não foi possível localizar linhas de itens com 9 colunas. Verifique se sua planilha possui as colunas: Item, Código, Banco, Descrição, Und, Quant., Valor Unit, Valor Unit com BDI, Total sem Desconto. Primeira linha possui ${cols} colunas.`);
-        }
-        
-        // Processar desde o início para incluir linhas de estrutura (ex.: "4", "4.1") antes da 1ª linha completa
-        headerRowIndex = 0;
-      }
-
-      const body = rows.slice(headerRowIndex);
-      const baseOrdem = items.reduce((m, it) => Math.max(m, it.ordem || 0), 0);
-
-      // Incluir TODOS os itens existentes (contratuais E extracontratuais de aditivos anteriores)
-      // pois itens extracontratuais de aditivos anteriores já fazem parte do contrato
-      const existentes = new Set(items.map(it => (it.item || '').trim()));
-      const novos: Item[] = [];
-      const duplicados: string[] = [];
-      const vistosNoArquivo = new Set<string>();
-      // Array para armazenar itens contratuais que aparecem na planilha do aditivo
-      const itensContratuaisDoAditivo: { id: number; qnt: number; total: number; valorUnitario: number }[] = [];
-      
-      body.forEach((r, i) => {
-        const code = idx.item >= 0 ? String(r[idx.item] ?? '').trim() : '';
-        const descricao = idx.descricao >= 0 ? String(r[idx.descricao] ?? '').trim() : '';
-        const und = idx.und >= 0 ? String(r[idx.und] ?? '').trim() : '';
-        const codigoBanco = idx.codigo >= 0 ? String(r[idx.codigo] ?? '').trim() : '';
-        const banco = idx.banco >= 0 ? String(r[idx.banco] ?? '').trim() : '';
-        const quant = parseNumber(idx.quant >= 0 ? r[idx.quant] : 0);
-        
-        // Buscar Total sem Desconto e aplicar desconto da obra
-        const totalSemDesconto = parseNumber(idx.totalSemDesconto >= 0 ? r[idx.totalSemDesconto] : 0);
-        // Aplicar desconto: TRUNCAR(totalSemDesconto - (totalSemDesconto * desconto%), 2)
-        const valorTotalComDesconto = aplicarDesconto(totalSemDesconto);
-        // Ignorar linhas completamente vazias (considerar valores negativos como conteúdo para supressões)
-        const hasAnyContent = code || descricao || und || codigoBanco || quant !== 0 || totalSemDesconto !== 0;
-        if (!hasAnyContent) {
-          console.log(`Linha ${i + 1} ignorada: vazia`);
-          return;
-        }
-
-        // Ignorar apenas linhas que são cabeçalhos genéricos (sem código de item)
-        // Mas permitir linhas de estrutura que têm código de item (ex: "4", "4.1")
-        const ehCabecalhoGenerico = !code && !codigoBanco && quant === 0 && totalSemDesconto === 0 && 
-                                   descricao && (descricao.toUpperCase().includes('SINAPI') || descricao.toUpperCase().includes('ITEM'));
-        if (ehCabecalhoGenerico) {
-          console.log(`Linha ${i + 1} ignorada: cabeçalho genérico`);
-          return;
-        }
-
-        // Para itens de estrutura/categoria (que têm código mas sem valor), permitir importação
-        // Para itens com valores (positivos ou negativos), exigir código obrigatoriamente
-        if (!code && (quant !== 0 || totalSemDesconto !== 0)) {
-          console.log(`Linha ${i + 1} ignorada: item com valores mas sem código`);
-          return;
-        }
-
-        const nivel = code.split('.').length;
-        
-        // Extrair valor unitário com BDI da planilha (para uso no cálculo do aditivo)
-        const valorUnitBDI = parseNumber(idx.valorUnitBDI >= 0 ? r[idx.valorUnitBDI] : 0);
-        
-        // Verificar se é item contratual (já existe) ou extracontratual (novo)
-        if (existentes.has(code)) {
-          // Item CONTRATUAL - já existe no orçamento base
-          // Não criar novo, mas registrar valores para o aditivo
-          if (!vistosNoArquivo.has(code)) {
-            vistosNoArquivo.add(code);
-            // Encontrar o item existente para obter o ID
-            const itemExistente = items.find(it => it.item.trim() === code);
-            if (itemExistente && quant !== 0 && nivel > 1) {
-              // Salvar valores para processar depois no dadosAditivo
-              // NÃO aplicar desconto - itens contratuais já tiveram desconto aplicado na planilha original
-              // Itens extracontratuais de aditivos anteriores também já tiveram desconto aplicado
-              // Sempre usar o valor unitário PRECISO do item-base (totalContrato/quantidade)
-              // para o cálculo do aditivo, evitando diferenças de centavos causadas por
-              // VU truncado/arredondado na planilha do aditivo.
-              const vuPrecisoBase = obterValorUnitarioPrecisoItem(itemExistente);
-              const valorUnitarioFinal = Math.abs(vuPrecisoBase) > 1e-12
-                ? vuPrecisoBase
-                : (quant !== 0 ? valorTotalComDesconto / quant : valorUnitBDI);
-              const totalFinal = totalItem(quant, obterUnitarioBrutoItem(itemExistente), pctDescontoObra);
-
-
-              
-              itensContratuaisDoAditivo.push({
-                id: itemExistente.id,
-                qnt: quant,
-                total: totalFinal,
-                valorUnitario: valorUnitarioFinal
-              });
-              console.log(`Linha ${i + 1} - Item CONTRATUAL no aditivo: item=${code}, qnt=${quant}, VU_Preciso=${valorUnitarioFinal}, total=${totalFinal}`);
-            }
-          }
-          return; // Não adicionar aos novos
-        }
-        
-        if (vistosNoArquivo.has(code)) {
-          duplicados.push(code);
-          return;
-        }
-        vistosNoArquivo.add(code);
-
-        console.log(`Linha ${i + 1} processada: item=${code}, descricao=${descricao}, quant=${quant}, desconto=${descontoObra * 100}%`);
-
-        // Item EXTRACONTRATUAL - não existe no orçamento base, criar novo
-        const origemItem = 'extracontratual';
-        
-        // Usar ordem sequencial baseada na posição no arquivo, mantendo numeração original
-        const ordemVal = baseOrdem + i + 1;
-        
-        // Unitário BRUTO do item extracontratual (base única de precisão)
-        const unitarioBrutoItem = quant !== 0
-          ? derivarUnitarioBruto(totalSemDesconto, quant)
-          : valorUnitBDI;
-        const valorUnitarioParaAditivo = unitarioLiquido(unitarioBrutoItem, pctDescontoObra);
-
-        const novo: Item = {
-          id: stableIdForRow(code, codigoBanco, ordemVal),
-          item: code, // Manter código original da planilha
-          codigo: codigoBanco,
-          banco: banco,
-          descricao,
-          und,
-          quantidade: (nivel === 1 ? 0 : quant),
-          valorUnitario: (nivel === 1 ? 0 : valorUnitarioParaAditivo),
-          valorUnitarioBruto: (nivel === 1 ? 0 : unitarioBrutoItem),
-          valorTotal: valorTotalComDesconto,
-
-          valorTotalSemDesconto: totalSemDesconto, // Valor original para cálculos de aditivo
-          aditivo: { qnt: 0, percentual: 0, total: 0 },
-          totalContrato: 0,
-          importado: true,
-          nivel,
-          ehAdministracaoLocal: false,
-          ordem: ordemVal,
-          origem: origemItem,
-        };
-        // Guardar valorUnitario do aditivo para referência posterior
-        (novo as any).valorUnitarioAditivo = valorUnitarioParaAditivo;
-        novos.push(novo);
-      });
-
-      if (duplicados.length > 0) {
-        throw new Error('COD_DUP:' + duplicados.join(','));
-      }
-
-      if (!novos.length) throw new Error('Nenhum dado válido foi encontrado na planilha.');
-
-      // 4) Atualizar estado local (merge no final) com totais hierárquicos
-      const merged = calcularTotaisHierarquicos([...items, ...novos]);
-      setItems(merged);
-
-      // 5) Persistir no banco sem sobrescrever os existentes
-      const rowsToInsert = novos.map((it) => ({
-        obra_id: id,
-        item: it.item,
-        codigo: it.codigo,
-        banco: it.banco,
-        descricao: it.descricao,
-        unidade: it.und,
-        quantidade: it.quantidade,
-        valor_unitario: it.valorUnitario,
-        valor_unitario_bruto: it.valorUnitarioBruto ?? 0,
-
-        valor_total: it.valorTotal, // 0 para não afetar Valor Total Original
-        total_contrato: it.totalContrato,
-        nivel: it.nivel,
-        eh_administracao_local: it.ehAdministracaoLocal,
-        ordem: it.ordem,
-        // Novos campos
-        origem: it.origem, // Usar a origem definida na lógica anterior
-        aditivo_num: newSession.sequencia,
-      } as any));
-
-      const { error: insertErr } = await supabase.from('orcamento_items').insert(rowsToInsert as any);
-      if (insertErr) throw insertErr;
-
-      // 6) Preencher automaticamente a coluna "QNT ADITIVO 1" apenas para os itens importados na planilha do aditivo
-      const dadosAditivo: { [itemId: number]: { qnt: number; percentual: number; total: number; valorUnitario?: number } } = {};
-      
-      // Função para verificar se um item é do último nível (não tem filhos)
-      const ehUltimoNivel = (item: Item, todosItens: Item[]): boolean => {
-        const prefixo = item.item + '.';
-        return !todosItens.some(outroItem => outroItem.item.startsWith(prefixo));
-      };
-
-      // 1) Preencher dados do aditivo para itens CONTRATUAIS (que já existem mas têm valores diferentes no aditivo)
-      itensContratuaisDoAditivo.forEach(itemContratual => {
-        dadosAditivo[itemContratual.id] = {
-          qnt: itemContratual.qnt,
-          percentual: 0,
-          total: itemContratual.total,
-          valorUnitario: itemContratual.valorUnitario // Valor unitário específico do aditivo
-        };
-      });
-      
-      // 2) Preencher dados do aditivo para itens EXTRACONTRATUAIS (novos) do último nível
-      // Incluir valores negativos (supressões)
-      novos.forEach(item => {
-        if (item.quantidade !== 0 && ehUltimoNivel(item, novos)) {
-          // Usar o valorUnitario específico do aditivo se disponível
-          const valorUnitarioAditivo = (item as any).valorUnitarioAditivo || item.valorUnitario;
-          dadosAditivo[item.id] = {
-            qnt: item.quantidade,
-            percentual: 0,
-            total: item.valorTotal,
-            valorUnitario: valorUnitarioAditivo // Valor unitário específico do aditivo
-          };
-        }
-      });
-      
-      // Atualizar o aditivo com os dados preenchidos usando o numeroAditivo correto
-      setAditivos(prev => prev.map(aditivo => 
-        aditivo.id === numeroAditivo 
-          ? { ...aditivo, dados: dadosAditivo }
-          : aditivo
-      ));
-
-      const totalItens = novos.length + itensContratuaisDoAditivo.length;
-      toast.success(`Aditivo ${numeroAditivo} criado com planilha anexada. ${totalItens} itens processados (${itensContratuaisDoAditivo.length} contratuais, ${novos.length} extracontratuais).`);
-
-      } catch (e: any) {
-        console.error(e);
-        if (typeof e?.message === 'string' && e.message.startsWith('COD_DUP:')) {
-          const lista = e.message.replace('COD_DUP:', '');
-          toast.error(`Códigos duplicados na base ou em outro aditivo: ${lista}. Importação bloqueada.`);
-        } else {
-          toast.error('Não foi possível ler a planilha. Verifique o layout.');
-        }
-      }
+      await gravarArquivoAditivo(newSession.id, arquivo);
+    } catch (e) {
+      toast.error(`Termo criado sem planilha. ${e instanceof Error ? e.message : 'Reimporte o arquivo.'}`);
+    }
   };
 
-  // Função para reimportar planilha de um aditivo existente (sem criar novo)
   const reimportarPlanilhaAditivo = async (file: File, aditivoId: number) => {
-    if (!id || !obra) {
-      toast.error('Obra inválida');
+    const ad = aditivos.find(a => a.id === aditivoId);
+    if (!id || !ad?.sessionId || ad.bloqueada) {
+      toast.error('Selecione um aditivo aberto.');
       return;
     }
-
-    const aditivo = aditivos.find(a => a.id === aditivoId);
-    if (!aditivo) {
-      toast.error('Aditivo não encontrado');
-      return;
-    }
-
-    if (aditivo.bloqueada) {
-      toast.error('Não é possível reimportar planilha de um aditivo bloqueado');
-      return;
-    }
-
-    const sessionId = aditivo.sessionId;
-    if (!sessionId) {
-      toast.error('Sessão do aditivo não encontrada');
-      return;
-    }
-
     try {
-      // 1) Limpar itens do aditivo existentes no banco
-      const { error: deleteAditivoItemsErr } = await supabase
-        .from('aditivo_items')
-        .delete()
-        .eq('aditivo_id', sessionId);
-      if (deleteAditivoItemsErr) throw deleteAditivoItemsErr;
-
-      // 2) Limpar itens extracontratuais do orcamento_items associados a este aditivo
-      const { error: deleteOrcamentoItemsErr } = await supabase
-        .from('orcamento_items')
-        .delete()
-        .eq('obra_id', id)
-        .eq('aditivo_num', aditivo.sequencia)
-        .eq('origem', 'extracontratual');
-      if (deleteOrcamentoItemsErr) throw deleteOrcamentoItemsErr;
-
-      // 3) Ler planilha
-      let rows: any[][];
-      if (file.name.toLowerCase().endsWith('.csv')) {
-        const text = await file.text();
-        rows = await readCsvAsExcel(text);
-      } else {
-        const buf = await file.arrayBuffer();
-        rows = await readExcelFile(buf);
-      }
-      if (!rows || rows.length < 2) throw new Error('Planilha vazia');
-
-      // 4) Detectar cabeçalhos (mesma lógica de confirmarNovoAditivo)
-      const primeiraLinha = rows[0];
-      let headerRowIndex = 0;
-      let hasHeader = false;
-      
-      if (primeiraLinha && primeiraLinha.length > 0) {
-        const primeiroItem = String(primeiraLinha[0] || '').toLowerCase().trim();
-        const segundoItem = String(primeiraLinha[1] || '').toLowerCase().trim();
-        hasHeader = primeiroItem.includes('item') || primeiroItem.includes('codigo') || 
-                   segundoItem.includes('descricao') || segundoItem.includes('descrição');
-      }
-      
-      const descontoObra = pctDescontoObra / 100;
-      const aplicarDesconto = (totalSemDesconto: number) =>
-        truncar2(totalSemDesconto * (1 - descontoObra));
-
-      
-      let idx;
-      if (hasHeader) {
-        const header = rows[0].map(h => normalizeHeader(h));
-        idx = {
-          item: header.findIndex(h => h && h === 'item'),
-          codigo: header.findIndex(h => h && h === 'codigo'),
-          banco: header.findIndex(h => h && h === 'banco'),
-          descricao: header.findIndex(h => h && h === 'descricao'),
-          und: header.findIndex(h => h && (h === 'und' || h === 'unidade')),
-          quant: header.findIndex(h => h && h.startsWith('quant')),
-          valorUnit: header.findIndex(h => h && h === 'valor unit'),
-          valorUnitBDI: header.findIndex(h => h && (h.includes('valor unit com bdi') || h.includes('valor unitario com bdi'))),
-          totalSemDesconto: header.findIndex(h => h && (h.includes('total sem desconto') || h.includes('valor total') || h === 'total')),
-        };
-        
-        const camposObrigatorios = ['item', 'codigo', 'descricao', 'und', 'quant', 'totalSemDesconto'];
-        const camposFaltantes = camposObrigatorios.filter(campo => idx[campo as keyof typeof idx] === -1);
-        
-        if (camposFaltantes.length > 0) {
-          const cabecalhosDetectados = header.filter(h => h && h.trim()).join(', ');
-          throw new Error(`Cabeçalho inválido. Faltando: ${camposFaltantes.join(', ')}. Encontrado: ${cabecalhosDetectados || 'nenhum'}.`);
-        }
-        headerRowIndex = 1;
-      } else {
-        idx = {
-          item: 0, codigo: 1, banco: 2, descricao: 3, und: 4, quant: 5,
-          valorUnit: 6, valorUnitBDI: 7, totalSemDesconto: 8,
-        };
-        const candidateIndex = rows.findIndex(r => Array.isArray(r) && r.length >= 9);
-        if (candidateIndex === -1) {
-          throw new Error(`Não foi possível localizar linhas de itens com 9 colunas.`);
-        }
-        headerRowIndex = 0;
-      }
-
-      const body = rows.slice(headerRowIndex);
-      const baseOrdem = items.reduce((m, it) => Math.max(m, it.ordem || 0), 0);
-      // Incluir TODOS os itens existentes (contratuais E extracontratuais de aditivos anteriores)
-      const existentes = new Set(items.map(it => (it.item || '').trim()));
-      const novos: Item[] = [];
-      const vistosNoArquivo = new Set<string>();
-      const itensContratuaisDoAditivo: { id: number; qnt: number; total: number; valorUnitario: number }[] = [];
-
-      body.forEach((r, i) => {
-        const code = idx.item >= 0 ? String(r[idx.item] ?? '').trim() : '';
-        const descricao = idx.descricao >= 0 ? String(r[idx.descricao] ?? '').trim() : '';
-        const und = idx.und >= 0 ? String(r[idx.und] ?? '').trim() : '';
-        const codigoBanco = idx.codigo >= 0 ? String(r[idx.codigo] ?? '').trim() : '';
-        const banco = idx.banco >= 0 ? String(r[idx.banco] ?? '').trim() : '';
-        const quant = parseNumber(idx.quant >= 0 ? r[idx.quant] : 0);
-        const totalSemDesconto = parseNumber(idx.totalSemDesconto >= 0 ? r[idx.totalSemDesconto] : 0);
-        const valorTotalComDesconto = aplicarDesconto(totalSemDesconto);
-        const valorUnitBDI = parseNumber(idx.valorUnitBDI >= 0 ? r[idx.valorUnitBDI] : 0);
-
-        const hasAnyContent = code || descricao || und || codigoBanco || quant !== 0 || totalSemDesconto !== 0;
-        if (!hasAnyContent) return;
-
-        const ehCabecalhoGenerico = !code && !codigoBanco && quant === 0 && totalSemDesconto === 0 && 
-                                   descricao && (descricao.toUpperCase().includes('SINAPI') || descricao.toUpperCase().includes('ITEM'));
-        if (ehCabecalhoGenerico) return;
-
-        if (!code && (quant !== 0 || totalSemDesconto !== 0)) return;
-
-        const nivel = code.split('.').length;
-
-        // Verificar se é item contratual ou extracontratual
-        if (existentes.has(code)) {
-          if (!vistosNoArquivo.has(code)) {
-            vistosNoArquivo.add(code);
-            const itemExistente = items.find(it => it.item.trim() === code);
-            if (itemExistente && quant !== 0 && nivel > 1) {
-              // NÃO aplicar desconto - itens contratuais/extracontratuais anteriores já tiveram desconto
-              // Sempre usar o VU PRECISO do item-base (totalContrato/quantidade)
-              const vuPrecisoBase = obterValorUnitarioPrecisoItem(itemExistente);
-              const valorUnitarioFinal = Math.abs(vuPrecisoBase) > 1e-12
-                ? vuPrecisoBase
-                : (quant !== 0 ? valorTotalComDesconto / quant : valorUnitBDI);
-              const totalFinal = totalItem(quant, obterUnitarioBrutoItem(itemExistente), pctDescontoObra);
-              
-              itensContratuaisDoAditivo.push({
-                id: itemExistente.id,
-                qnt: quant,
-                total: totalFinal,
-                valorUnitario: valorUnitarioFinal
-              });
-            }
-          }
-          return;
-        }
-
-        if (vistosNoArquivo.has(code)) return;
-        vistosNoArquivo.add(code);
-
-        const unitarioBrutoItem = quant !== 0
-          ? derivarUnitarioBruto(totalSemDesconto, quant)
-          : valorUnitBDI;
-        const valorUnitarioParaAditivo = unitarioLiquido(unitarioBrutoItem, pctDescontoObra);
-
-        const ordemVal = baseOrdem + i + 1;
-        const novo: Item = {
-          id: stableIdForRow(code, codigoBanco, ordemVal),
-          item: code,
-          codigo: codigoBanco,
-          banco: banco,
-          descricao,
-          und,
-          quantidade: quant,
-          valorUnitario: valorUnitarioParaAditivo,
-          valorUnitarioBruto: unitarioBrutoItem,
-
-          valorTotal: 0,
-          valorTotalSemDesconto: totalSemDesconto,
-          aditivo: { qnt: 0, percentual: 0, total: 0 },
-          totalContrato: valorTotalComDesconto,
-          importado: true,
-          nivel,
-          ehAdministracaoLocal: false,
-          ordem: ordemVal,
-          origem: 'extracontratual',
-        };
-        // Armazenar valorUnitarioAditivo temporariamente para uso posterior
-        (novo as any).valorUnitarioAditivo = valorUnitarioParaAditivo;
-        novos.push(novo);
-      });
-
-      // 5) Inserir novos itens extracontratuais no banco
-      if (novos.length > 0) {
-        const rowsToInsert = novos.map((it) => ({
-          obra_id: id,
-          item: it.item,
-          codigo: it.codigo,
-          banco: it.banco,
-          descricao: it.descricao,
-          unidade: it.und,
-          quantidade: it.quantidade,
-          valor_unitario: it.valorUnitario,
-          valor_unitario_bruto: it.valorUnitarioBruto ?? 0,
-
-          valor_total: it.valorTotal,
-          total_contrato: it.totalContrato,
-          nivel: it.nivel,
-          eh_administracao_local: it.ehAdministracaoLocal,
-          ordem: it.ordem,
-          origem: it.origem,
-          aditivo_num: aditivo.sequencia,
-        } as any));
-
-        const { error: insertErr } = await supabase.from('orcamento_items').insert(rowsToInsert as any);
-        if (insertErr) throw insertErr;
-      }
-
-      // 5.1) Inserir itens do aditivo no banco (aditivo_items) - CORREÇÃO: faltava salvar no banco!
-      const aditivoItemsToInsert: any[] = [];
-      
-      // Itens contratuais
-      itensContratuaisDoAditivo.forEach(itemContratual => {
-        const itemOriginal = items.find(it => it.id === itemContratual.id);
-        if (itemOriginal) {
-          aditivoItemsToInsert.push({
-            aditivo_id: sessionId,
-            item_code: itemOriginal.item.trim(),
-            qtd: itemContratual.qnt,
-            pct: 0,
-            total: itemContratual.total,
-            valor_unitario: itemContratual.valorUnitario,
-            valor_unitario_bruto: Number(itemOriginal.valorUnitarioBruto || 0),
-          });
-        }
-      });
-      
-      // Itens extracontratuais (incluir valores negativos para supressões)
-      novos.forEach(item => {
-        if (item.quantidade !== 0 && item.nivel > 1) {
-          const valorUnitarioAditivo = (item as any).valorUnitarioAditivo || item.valorUnitario;
-          aditivoItemsToInsert.push({
-            aditivo_id: sessionId,
-            item_code: item.item.trim(),
-            qtd: item.quantidade,
-            pct: 0,
-            total: item.totalContrato,
-            valor_unitario: valorUnitarioAditivo,
-            valor_unitario_bruto: Number(item.valorUnitarioBruto || 0),
-          });
-        }
-      });
-
-      
-      if (aditivoItemsToInsert.length > 0) {
-        const { error: insertAditivoItemsErr } = await supabase
-          .from('aditivo_items')
-          .insert(aditivoItemsToInsert);
-        if (insertAditivoItemsErr) throw insertAditivoItemsErr;
-      }
-
-      // 6) Atualizar dados do aditivo em memória
-      const dadosAditivo: { [itemId: number]: { qnt: number; percentual: number; total: number; valorUnitario?: number } } = {};
-      
-      const ehUltimoNivel = (item: Item, todosItens: Item[]): boolean => {
-        const prefixo = item.item + '.';
-        return !todosItens.some(outroItem => outroItem.item.startsWith(prefixo));
-      };
-
-      itensContratuaisDoAditivo.forEach(itemContratual => {
-        dadosAditivo[itemContratual.id] = {
-          qnt: itemContratual.qnt,
-          percentual: 0,
-          total: itemContratual.total,
-          valorUnitario: itemContratual.valorUnitario
-        };
-      });
-      
-      novos.forEach(item => {
-        if (item.quantidade !== 0 && ehUltimoNivel(item, novos)) {
-          const valorUnitarioAditivo = (item as any).valorUnitarioAditivo || item.valorUnitario;
-          dadosAditivo[item.id] = {
-            qnt: item.quantidade,
-            percentual: 0,
-            total: item.valorTotal,
-            valorUnitario: valorUnitarioAditivo
-          };
-        }
-      });
-
-      // Atualizar aditivo em memória
-      setAditivos(prev => prev.map(a => 
-        a.id === aditivoId 
-          ? { ...a, dados: dadosAditivo }
-          : a
-      ));
-
-      // Recarregar itens do orçamento para incluir os novos extracontratuais
-      await fetchMedicoesSalvas();
-
-      const totalItens = novos.length + itensContratuaisDoAditivo.length;
-      toast.success(`Planilha reimportada. ${totalItens} itens processados (${itensContratuaisDoAditivo.length} contratuais, ${novos.length} extracontratuais).`);
-
-    } catch (e: any) {
-      console.error(e);
-      toast.error(e?.message || 'Erro ao reimportar planilha. Verifique o layout.');
+      const arquivo = await prepararArquivoAditivo(file, ad.sequencia ?? 0, ad.id);
+      if (arquivo) await gravarArquivoAditivo(ad.sessionId, arquivo);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Erro ao reimportar planilha.');
     }
   };
 
@@ -3451,6 +2776,13 @@ export function Medicao() {
     if (!id) return;
 
     try {
+      const [termos, sessoes] = await Promise.all([
+        supabase.from('aditivo_sessions').select('id').eq('obra_id', id).limit(1),
+        supabase.from('medicao_sessions').select('id').eq('obra_id', id).eq('status','bloqueada').limit(1),
+      ]);
+      if (termos.error || sessoes.error || termos.data?.length || sessoes.data?.length) {
+        throw Error('Não é possível substituir a base sem confirmar que a obra está sem termos e sem medições bloqueadas.');
+      }
       // Salvar percentual de desconto na obra
       if (percentualDesconto !== undefined) {
         const { error: updateError } = await supabase
@@ -3459,7 +2791,7 @@ export function Medicao() {
           .eq('id', id);
         
         if (updateError) {
-          console.error('Erro ao salvar percentual de desconto:', updateError);
+          throw Error('Não foi possível registrar o desconto.');
         } else {
           // Atualizar estado local da obra
           setObra(prev => prev ? { ...prev, percentual_desconto: percentualDesconto } : prev);
@@ -3475,7 +2807,8 @@ export function Medicao() {
         und: item.und,
         quantidade: item.quantidade,
         valorUnitario: item.valorUnitario,
-        valorUnitarioBruto: (item as any).valorUnitarioBruto ?? derivarUnitarioBruto(item.valorTotalSemDesconto || 0, item.quantidade),
+        valorUnitarioBruto: item.valorUnitarioBruto,
+        referencia: item.referencia,
 
         valorTotal: item.valorTotal,
         valorTotalSemDesconto: item.valorTotalSemDesconto || 0,
@@ -3492,7 +2825,6 @@ export function Medicao() {
       // item principal também seja preenchido quando a planilha pula níveis
       // intermediários (ex.: 1 -> 1.1.1 e 1.2.1).
       const dadosComTotais = calcularTotaisHierarquicos(dadosComNivel);
-      setItems(dadosComTotais);
 
       // Salvar no banco de dados
       const itemsParaSalvar = dadosComTotais.map((item) => ({
@@ -3505,6 +2837,7 @@ export function Medicao() {
         quantidade: item.quantidade,
         valor_unitario: item.valorUnitario,
         valor_unitario_bruto: item.valorUnitarioBruto ?? 0,
+        referencia_planilha: item.referencia,
 
         valor_total: item.valorTotal,
         valor_total_sem_desconto: item.valorTotalSemDesconto,
@@ -3515,11 +2848,11 @@ export function Medicao() {
         origem: 'contratual'
       }));
 
-      // Primeiro, deletar items existentes da obra (se houver)
-      await supabase
+      const { error: erroRemocao } = await supabase
         .from('orcamento_items')
         .delete()
         .eq('obra_id', id);
+      if (erroRemocao) throw erroRemocao;
 
       // Inserir novos items
       const { error } = await supabase
@@ -3529,6 +2862,7 @@ export function Medicao() {
       if (error) throw error;
       
       // Registrar ação no log
+      setItems(dadosComTotais);
       await logPlanilhaImportada(id, dadosImportados.length);
       
       // Limpar dados de medições ao importar nova planilha
@@ -3536,7 +2870,7 @@ export function Medicao() {
       toast.success('Planilha importada e salva com sucesso!');
     } catch (error) {
       console.error('Erro ao salvar planilha:', error);
-      toast.error('Erro ao salvar planilha no banco de dados');
+      throw error instanceof Error ? error : Error('Erro ao salvar planilha no banco de dados');
     }
   };
 
@@ -4377,7 +3711,7 @@ export function Medicao() {
                                <React.Fragment key={`aditivo-${aditivo.id}-${item.id}`}>
                                  <TableCell className="bg-blue-100 border border-blue-300 p-1">
                                    <Input
-                                     key={`adit-${aditivo.id}-${item.id}`}
+                                     key={`adit-${versaoArquivo}-${aditivo.id}-${item.id}`}
                                      type="number"
                                      defaultValue={aditivoData.qnt || ''}
                                      onChange={(e) => onChangeAditivoDebounced(item.id, aditivo.id, 'qnt', e.target.value)}
@@ -4391,8 +3725,7 @@ export function Medicao() {
                                        atualizarAditivo(item.id, aditivo.id, 'qnt', e.target.value);
                                      }}
                                      className="w-full h-6 text-xs font-mono text-right border-0 bg-transparent p-1"
-                                     step="0.01"
-                                     min="0"
+                                     step="any"
                                      disabled={aditivo.bloqueada || !canEdit}
                                    />
                                  </TableCell>

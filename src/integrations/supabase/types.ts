@@ -59,6 +59,7 @@ export type Database = {
           item_code: string
           pct: number
           qtd: number
+          referencia_planilha: Json | null
           total: number
           updated_at: string
           user_id: string | null
@@ -73,6 +74,7 @@ export type Database = {
           item_code: string
           pct?: number
           qtd?: number
+          referencia_planilha?: Json | null
           total?: number
           updated_at?: string
           user_id?: string | null
@@ -86,6 +88,7 @@ export type Database = {
           item_code?: string
           pct?: number
           qtd?: number
+          referencia_planilha?: Json | null
           total?: number
           updated_at?: string
           user_id?: string | null
@@ -9852,6 +9855,7 @@ export type Database = {
           ordem: number | null
           origem: string
           quantidade: number
+          referencia_planilha: Json | null
           total_contrato: number
           unidade: string
           updated_at: string
@@ -9875,6 +9879,7 @@ export type Database = {
           ordem?: number | null
           origem?: string
           quantidade?: number
+          referencia_planilha?: Json | null
           total_contrato?: number
           unidade: string
           updated_at?: string
@@ -9897,6 +9902,7 @@ export type Database = {
           ordem?: number | null
           origem?: string
           quantidade?: number
+          referencia_planilha?: Json | null
           total_contrato?: number
           unidade?: string
           updated_at?: string
@@ -14476,6 +14482,15 @@ export type Database = {
           _user_id: string
         }
         Returns: boolean
+      }
+      importar_itens_aditivo: {
+        Args: {
+          p_linhas: Json
+          p_novos: Json
+          p_obra: string
+          p_sessao: string
+        }
+        Returns: undefined
       }
       is_admin: { Args: { user_uuid?: string }; Returns: boolean }
       is_contratada: { Args: { user_uuid?: string }; Returns: boolean }

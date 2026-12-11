@@ -134,3 +134,7 @@
 ## Avaliações — Assistente do tópico em janela ampla (10/12/2026)
 - [x] Lateral com card compacto (situação + "Abrir assistente"), Versões anteriores e Fontes do texto mantidas; janela ampla em 3 etapas (informações disponíveis, perguntas pendentes, texto sugerido) reutilizando respostas, conversa, propostas e histórico — 11 testes JS + simulação da janela em computador e celular; frontend aguarda Publish → Update
 - [ ] Conferir na tela, logado, a janela do assistente em um laudo real — bloqueado: login de teste indisponível no Supabase externo
+
+## Precisão do BDI
+- [x] Leitura e cálculo unificados; Alto Garças 21.4.2 conferido e auditoria de legados somente leitura.
+- [ ] Conferência da importação com login indisponível neste Supabase externo.

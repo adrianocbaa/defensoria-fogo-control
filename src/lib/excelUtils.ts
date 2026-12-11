@@ -35,7 +35,7 @@ export async function readExcelFile(data: ArrayBuffer): Promise<any[][]> {
  * Read an Excel file from CSV text and return rows as a 2D array
  */
 export async function readCsvAsExcel(text: string): Promise<any[][]> {
-  const workbook = new ExcelJS.Workbook();
+  const separador = text.split('\n').some(linha => linha.split(';').length >= 6) ? ';' : ',';
   // Parse CSV by creating a worksheet manually
   const rows = text.split('\n').map(line => {
     // Simple CSV parsing
@@ -46,7 +46,7 @@ export async function readCsvAsExcel(text: string): Promise<any[][]> {
       const char = line[i];
       if (char === '"') {
         inQuotes = !inQuotes;
-      } else if ((char === ',' || char === ';') && !inQuotes) {
+      } else if (char === separador && !inQuotes) {
         cells.push(current.trim());
         current = '';
       } else {
