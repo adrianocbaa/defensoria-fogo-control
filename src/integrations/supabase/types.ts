@@ -600,6 +600,7 @@ export type Database = {
           created_at: string
           dado_id: string
           dados: NonNullable<Json>
+          fotos_pesquisa: Json | null
           hash: string
           id: string
           imovel_id: string
@@ -613,6 +614,7 @@ export type Database = {
           created_at?: string
           dado_id: string
           dados: NonNullable<Json>
+          fotos_pesquisa?: Json | null
           hash: string
           id?: string
           imovel_id: string
@@ -625,6 +627,7 @@ export type Database = {
           created_at?: string
           dado_id?: string
           dados?: NonNullable<Json>
+          fotos_pesquisa?: Json | null
           hash?: string
           id?: string
           imovel_id?: string
@@ -3646,6 +3649,7 @@ export type Database = {
       dados_mercado: {
         Row: {
           anuncio_id: string | null
+          chave_planilha: string | null
           contrato_publico: Json | null
           created_at: string
           created_by: string | null
@@ -3654,6 +3658,7 @@ export type Database = {
           descricao: string | null
           id: string
           imovel_id: string
+          maps_url: string | null
           natureza_dado: string
           organization_id: string
           periodicidade: string
@@ -3669,6 +3674,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           anuncio_id?: string | null
+          chave_planilha?: string | null
           contrato_publico?: Json | null
           created_at?: string
           created_by?: string | null
@@ -3677,6 +3683,7 @@ export type Database = {
           descricao?: string | null
           id?: string
           imovel_id: string
+          maps_url?: string | null
           natureza_dado?: string
           organization_id: string
           periodicidade?: string
@@ -3691,6 +3698,7 @@ export type Database = {
         }
         Update: {
           anuncio_id?: string | null
+          chave_planilha?: string | null
           contrato_publico?: Json | null
           created_at?: string
           created_by?: string | null
@@ -3699,6 +3707,7 @@ export type Database = {
           descricao?: string | null
           id?: string
           imovel_id?: string
+          maps_url?: string | null
           natureza_dado?: string
           organization_id?: string
           periodicidade?: string
@@ -6437,6 +6446,7 @@ export type Database = {
           categoria: string
           created_at: string
           created_by: string | null
+          data_foto: string | null
           documento_grupo: string | null
           file_size: number | null
           fonte: string | null
@@ -6449,6 +6459,7 @@ export type Database = {
           observacao: string | null
           ordem: number
           organization_id: string
+          original_path: string | null
           pagina: number | null
           sha256: string
           storage_bucket: string
@@ -6464,6 +6475,7 @@ export type Database = {
           categoria: string
           created_at?: string
           created_by?: string | null
+          data_foto?: string | null
           documento_grupo?: string | null
           file_size?: number | null
           fonte?: string | null
@@ -6476,6 +6488,7 @@ export type Database = {
           observacao?: string | null
           ordem?: number
           organization_id: string
+          original_path?: string | null
           pagina?: number | null
           sha256: string
           storage_bucket?: string
@@ -6490,6 +6503,7 @@ export type Database = {
           categoria?: string
           created_at?: string
           created_by?: string | null
+          data_foto?: string | null
           documento_grupo?: string | null
           file_size?: number | null
           fonte?: string | null
@@ -6502,6 +6516,7 @@ export type Database = {
           observacao?: string | null
           ordem?: number
           organization_id?: string
+          original_path?: string | null
           pagina?: number | null
           sha256?: string
           storage_bucket?: string
@@ -14343,6 +14358,10 @@ export type Database = {
         Returns: Json
       }
       aval_pendencias: { Args: { p_avaliacao: string }; Returns: Json }
+      aval_pesquisa_linha: {
+        Args: { p_av: string; p_linha: Json }
+        Returns: Json
+      }
       aval_relationship_visual_review: {
         Args: {
           p_conclusao: string

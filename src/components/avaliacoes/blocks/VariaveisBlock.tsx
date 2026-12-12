@@ -38,7 +38,7 @@ const GRUPOS = [
 
 interface Config { item: CatalogItem | null; papel: Papel; relacao: Relacao; obrigatoria: boolean; nome: string; codigo: string; codigoEditado: boolean; tipo: string; unidade: string; origem: 'MANUAL' | 'DERIVADA' }
 
-export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
+export function VariaveisBlock({ ctx, coleta, preparar }: { ctx: AvaliacaoCtx; coleta?: () => void; preparar?: (v: ReturnType<typeof novaVariavelDoItem>, id?: string) => void }) {
   const av = ctx.avaliacao.data!;
   const status = useVariaveisStatus(av.id);
   const aux = useAvalQuery(av.id, 'variaveis-catalogo', async () => {
@@ -48,7 +48,7 @@ export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
     ]);
     return { atributos: (at.data ?? []) as Atributo[], inativas: (inat.data ?? []) as { id: string; codigo: string }[] };
   });
-  const [add, setAdd] = useState(false);
+  const [add, setAdd] = useState(!!coleta);
   const [busca, setBusca] = useState('');
   const [cfg, setCfg] = useState<Config | null>(null);
   const [editar, setEditar] = useState<{ v: VarStatus; papel: Papel; relacao: Relacao; obrigatoria: boolean; nome: string; unidade: string } | null>(null);
@@ -60,14 +60,14 @@ export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
   const vars = st?.variaveis ?? [];
   const dep = vars.find((v) => v.papel === 'DEPENDENTE');
   const can = ctx.can('model.create');
-  const itens = useMemo(() => catalogo(aux.data?.atributos ?? []), [aux.data?.atributos]);
+  const itens = useMemo(() => catalogo(aux.data?.atributos ?? []).filter(i => !coleta || (i.fonte === 'ATRIBUTO' && i.codigo !== 'distancia_polo')), [aux.data?.atributos]);
   const filtrados = itens.filter((i) => !busca.trim() || i.nome.toLowerCase().includes(busca.trim().toLowerCase()));
 
   const escolher = (item: CatalogItem | null) => {
-    const papel: Papel = item ? (item.papelSugerido === 'DEPENDENTE' && dep ? 'INDEPENDENTE' : item.papelSugerido) : 'DISPONIVEL';
+    const papel: Papel = coleta ? 'DISPONIVEL' : item ? (item.papelSugerido === 'DEPENDENTE' && dep ? 'INDEPENDENTE' : item.papelSugerido) : 'DISPONIVEL';
     setCfg({ item, papel, relacao: item?.relacaoSugerida ?? 'INDEFINIDA', obrigatoria: papel !== 'DISPONIVEL', nome: '', codigo: '', codigoEditado: false, tipo: 'QUANTITATIVA', unidade: '', origem: 'MANUAL' });
   };
-  const fechar = () => { setAdd(false); setCfg(null); setBusca(''); };
+  const fechar = () => { setAdd(false); coleta?.(); setCfg(null); setBusca(''); };
 
   const salvar = async () => {
     if (!cfg) return;
@@ -87,6 +87,7 @@ export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
     setBusy(true);
     try {
       const inativa = aux.data?.inativas.find((x) => x.codigo === payload.codigo);
+      if (preparar) { preparar(payload, inativa?.id); fechar(); return; }
       const { error } = inativa
         ? await db.from('avaliacao_variaveis').update({ ...payload, ativo: true }).eq('id', inativa.id)
         : await db.from('avaliacao_variaveis').insert({ avaliacao_id: av.id, ...payload });
@@ -125,7 +126,7 @@ export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
 
   return (
     <div className="space-y-5">
-      <Card>
+      {!coleta && <> <Card>
         <CardHeader className="pb-3 flex-row items-start justify-between space-y-0 gap-3 flex-wrap">
           <div className="space-y-1">
             <CardTitle className="text-base">Variáveis da pesquisa</CardTitle>
@@ -172,13 +173,14 @@ export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
         </Card>
       )}
 
+      </>}
       <Dialog open={add} onOpenChange={(o) => !o && fechar()}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           {!cfg ? (
             <>
               <DialogHeader>
                 <DialogTitle>Adicionar variável</DialogTitle>
-                <DialogDescription>Escolha uma informação existente. Nome, código, tipo, unidade e origem são preenchidos automaticamente.</DialogDescription>
+                <DialogDescription>{coleta ? 'Catálogo: característica física compartilhada. Personalizada: contextual, somente nesta avaliação. Para distância ao Fórum use personalizada, em km.' : 'Escolha uma informação existente.'} Nome, código, tipo, unidade e origem são preenchidos automaticamente.</DialogDescription>
               </DialogHeader>
               <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
                 <Input className="pl-9" placeholder="Buscar característica" value={busca} onChange={(e) => setBusca(e.target.value)} aria-label="Buscar característica" /></div>
@@ -225,9 +227,9 @@ export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="grid gap-1.5 sm:col-span-2"><Label htmlFor="vp-nome">Nome</Label><Input id="vp-nome" value={cfg.nome} maxLength={80} onChange={(e) => setCfg({ ...cfg, nome: e.target.value })} placeholder="Ex.: Idade aparente estimada" /></div>
-                    <div className="grid gap-1.5"><Label>Tipo</Label><Select value={cfg.tipo} onValueChange={(t) => setCfg({ ...cfg, tipo: t })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{['QUANTITATIVA', 'DICOTOMICA', 'CODIGO_ALOCADO', 'PROXY'].map((t) => <SelectItem key={t} value={t}>{TIPO_LABEL[t]}</SelectItem>)}</SelectContent></Select></div>
+                    <div className="grid gap-1.5"><Label>Tipo</Label>{coleta ? <select className="border rounded-md bg-background h-10" value={cfg.tipo} onChange={e=>setCfg({...cfg,tipo:e.target.value})}>{['QUANTITATIVA','DICOTOMICA','CODIGO_ALOCADO','PROXY'].map(t=><option key={t} value={t}>{TIPO_LABEL[t]}</option>)}</select> : <Select value={cfg.tipo} onValueChange={(t) => setCfg({ ...cfg, tipo: t })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{['QUANTITATIVA', 'DICOTOMICA', 'CODIGO_ALOCADO', 'PROXY'].map((t) => <SelectItem key={t} value={t}>{TIPO_LABEL[t]}</SelectItem>)}</SelectContent></Select>}</div>
                     <div className="grid gap-1.5"><Label htmlFor="vp-un">Unidade</Label><Input id="vp-un" value={cfg.unidade} maxLength={20} onChange={(e) => setCfg({ ...cfg, unidade: e.target.value })} placeholder="Ex.: anos" /></div>
-                    <div className="grid gap-1.5"><Label>Origem</Label><Select value={cfg.origem} onValueChange={(o) => setCfg({ ...cfg, origem: o as Config['origem'] })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="MANUAL">Manual</SelectItem><SelectItem value="DERIVADA">Derivada</SelectItem></SelectContent></Select></div>
+                    <div className="grid gap-1.5"><Label>Origem</Label><Select disabled={!!coleta} value={cfg.origem} onValueChange={(o) => setCfg({ ...cfg, origem: o as Config['origem'] })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="MANUAL">Manual</SelectItem><SelectItem value="DERIVADA">Derivada</SelectItem></SelectContent></Select></div>
                     <div className="grid gap-1.5"><Label htmlFor="vp-cod">Código</Label>
                       <Input id="vp-cod" className="font-mono" value={cfg.codigoEditado ? cfg.codigo : slugCodigo(cfg.nome || '')} maxLength={40}
                         onChange={(e) => setCfg({ ...cfg, codigo: e.target.value.toLowerCase(), codigoEditado: true })} />
@@ -235,7 +237,7 @@ export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
                   </div>
                 )}
                 <div className="grid gap-1.5"><Label>Papel</Label>
-                  <Select value={cfg.papel} onValueChange={(p) => setCfg({ ...cfg, papel: p as Papel, obrigatoria: p !== 'DISPONIVEL' ? true : cfg.obrigatoria })}><SelectTrigger><SelectValue /></SelectTrigger>
+                  <Select disabled={!!coleta} value={cfg.papel} onValueChange={(p) => setCfg({ ...cfg, papel: p as Papel, obrigatoria: p !== 'DISPONIVEL' ? true : cfg.obrigatoria })}><SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>{(Object.keys(PAPEL_LABEL) as Papel[]).map((p) => <SelectItem key={p} value={p} disabled={p === 'DEPENDENTE' && !!dep}>{PAPEL_LABEL[p]}</SelectItem>)}</SelectContent></Select>
                   <p className="text-xs text-muted-foreground">{PAPEL_AJUDA[cfg.papel]}</p></div>
                 {cfg.papel === 'INDEPENDENTE' && (
@@ -243,12 +245,12 @@ export function VariaveisBlock({ ctx }: { ctx: AvaliacaoCtx }) {
                     <Select value={cfg.relacao} onValueChange={(r) => setCfg({ ...cfg, relacao: r as Relacao })}><SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>{(Object.keys(RELACAO_LABEL) as Relacao[]).map((r) => <SelectItem key={r} value={r}>{RELACAO_LABEL[r]}</SelectItem>)}</SelectContent></Select></div>
                 )}
-                <label className="flex items-start gap-2 text-sm"><Checkbox checked={cfg.obrigatoria} onCheckedChange={(c) => setCfg({ ...cfg, obrigatoria: !!c })} />
+                <label className="flex items-start gap-2 text-sm"><Checkbox disabled={!!coleta} checked={cfg.obrigatoria} onCheckedChange={(c) => setCfg({ ...cfg, obrigatoria: !!c })} />
                   <span>Obrigatória para a coleta<span className="block text-xs text-muted-foreground">Amostras sem este valor ficam incompletas e não entram no conjunto congelado.</span></span></label>
               </div>
               <DialogFooter className="sm:justify-between">
                 <Button variant="ghost" onClick={() => setCfg(null)}><ArrowLeft className="h-4 w-4 mr-1" />Voltar</Button>
-                <div className="flex gap-2"><Button variant="outline" onClick={fechar}>Cancelar</Button><Button onClick={salvar} disabled={busy}>{busy ? 'Salvando…' : 'Adicionar'}</Button></div>
+                <div className="flex gap-2"><Button variant="outline" onClick={fechar}>Cancelar</Button><Button onClick={salvar} disabled={busy}>{busy ? 'Salvando…' : preparar ? 'Preparar coluna' : 'Adicionar'}</Button></div>
               </DialogFooter>
             </>
           )}

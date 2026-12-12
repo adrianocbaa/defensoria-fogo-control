@@ -138,3 +138,8 @@
 ## Precisão do BDI
 - [x] Leitura e cálculo unificados; Alto Garças 21.4.2 conferido e auditoria de legados somente leitura.
 - [ ] Conferência da importação com login indisponível neste Supabase externo.
+
+## Pesquisa de mercado
+- [x] Importação por linha, grade e galeria vinculada
+- [x] Verificação sintética, PostgreSQL isolado, DOCX/PDF e navegador sem publicação
+- [ ] Verificar com XLSX original e sessão real, incluindo envio ao storage — arquivo e login de teste indisponíveis.

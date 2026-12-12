@@ -1,0 +1,1 @@
+alter function public.aval_guard_laudo_midias() security invoker;

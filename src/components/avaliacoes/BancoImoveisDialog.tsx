@@ -1,3 +1,4 @@
+import {Importar} from './pesquisa/Importar';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Database, Info, Loader2, Plus, Search } from 'lucide-react';
 import { toast } from 'sonner';
@@ -36,6 +37,7 @@ export function BancoImoveisDialog({ ctx, open, onOpenChange, onNovoDado, compar
   comparaveis?: { municipio_ibge: string | null; municipio_nome: string; uf: string; status: string }[];
 }) {
   const av = ctx.avaliacao.data!;
+  const [excel,setExcel]=useState(false);
   const [rascunho, setRascunho] = useState<BancoFiltros>(() => filtrosIniciais(av));
   const [filtros, setFiltros] = useState<BancoFiltros>(() => filtrosIniciais(av));
   const [abrangencia, setAbrangencia] = useState<'MUN' | 'UF' | 'TODOS'>(av.municipio_ibge ? 'MUN' : 'UF');
@@ -91,6 +93,8 @@ export function BancoImoveisDialog({ ctx, open, onOpenChange, onNovoDado, compar
           <DialogTitle className="flex items-center gap-2"><Database className="h-5 w-5" aria-hidden />Buscar imóveis existentes</DialogTitle>
           <DialogDescription>Banco de imóveis e dados de mercado da sua organização. Ao adicionar, o imóvel não é copiado: a avaliação passa a usá-lo e guarda uma foto dos dados deste momento.</DialogDescription>
         </DialogHeader>
+        {canEdit&&<Button variant="outline" className="justify-self-start" onClick={()=>setExcel(true)}>Importar Excel</Button>}
+        {excel&&<Importar ctx={ctx} modo="banco" close={()=>setExcel(false)}/>}
 
         <form className="grid gap-3 rounded-md border p-3 sm:grid-cols-6" onSubmit={(e) => { e.preventDefault(); aplicar(); }}>
           <div className="grid gap-1.5 sm:col-span-2"><Label htmlFor="bi-abr">Município/UF</Label>

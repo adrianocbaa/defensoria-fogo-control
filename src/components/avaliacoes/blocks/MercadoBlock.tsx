@@ -1,17 +1,17 @@
+import {Planilha} from '../pesquisa/Planilha';
+import {fetchAllPaged} from '@/lib/supabasePaged';
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Copy, Database, History, Info, Link2Off, Loader2, Lock, Pencil, Plus } from 'lucide-react';
+import { Copy, Database, History, Info, Loader2, Lock, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { AvaliacaoCtx } from '../useAvaliacao';
 import { useAvalQuery } from '../useAvaliacao';
 import { EditAmostraDialog } from '../EditAmostraDialog';
@@ -24,10 +24,10 @@ import { UFS } from '@/lib/ufs';
 import { municipioSugerido, origemAposTrocaMunicipio, origemPorMunicipio } from '@/lib/avaliacao/municipioImovel';
 import { db, rpc } from '@/lib/avaliacao/api';
 import { avalErrorCode, avalErrorMessage } from '@/lib/avaliacao/errors';
-import { alteracoesDinamicas, bloqueiosCongelamento, bloqueiosDoServidor, camposDinamicos, mensagemCongelamento, nomesFaltando, obrigatoriasVazias } from '@/lib/avaliacao/variaveis';
+import { alteracoesDinamicas, bloqueiosCongelamento, bloqueiosDoServidor, camposDinamicos, mensagemCongelamento, obrigatoriasVazias } from '@/lib/avaliacao/variaveis';
 import { fmtDateTime, fmtMoney, fmtNum } from '@/lib/avaliacao/labels';
 import { type AmostraHistorica, complementosHistorica, lerAmostraHistorica, podeDesmarcar, TEXTO_HISTORICA, TEXTO_REMOVER, TITULO_REMOVER } from '@/lib/avaliacao/removerAmostra';
-import { type BancoRow, exibicaoAmostra, type Foto, ORIGEM_INCLUSAO_LABEL, rotuloEndereco, SITUACAO_LABEL, TIPO_NEGOCIO_LABEL } from '@/lib/avaliacao/banco';
+import { type BancoRow, type Foto, rotuloEndereco, SITUACAO_LABEL, TIPO_NEGOCIO_LABEL } from '@/lib/avaliacao/banco';
 
 const NATUREZA: Record<string, string> = { OFERTA: 'Oferta', NEGOCIACAO: 'Negociação', CONTRATO_PRIVADO: 'Contrato privado', CONTRATO_PUBLICO: 'Contrato público', OUTRO: 'Outro' };
 const FONTE: Record<string, string> = { IMOBILIARIA: 'Imobiliária', CORRETOR: 'Corretor', PROPRIETARIO: 'Proprietário', PORTAL: 'Portal', ORGAO_PUBLICO: 'Órgão público', REDE_SOCIAL: 'Rede social', PLACA: 'Placa', OUTRO: 'Outro' };
@@ -36,6 +36,7 @@ const num = (s: string) => { if (!s.trim()) return null; const n = Number(s.repl
 
 export function MercadoBlock({ ctx }: { ctx: AvaliacaoCtx }) {
   const av = ctx.avaliacao.data!;
+  const [dirty,setDirty]=useState(false);
   const [add, setAdd] = useState(false);
   const [im, setIm] = useState<ImovelInput>(emptyImovel(av.tipo_imovel, municipioSugerido(av)));
   const [dado, setDado] = useState({ natureza: 'OFERTA', negocio: 'LOCACAO', situacao: 'ATIVO', obs: '', ofertado: '', utilizado: '', data: '', fonteTipo: 'IMOBILIARIA', fonteNome: '', origem: 'LOCAL' });
@@ -52,25 +53,25 @@ export function MercadoBlock({ ctx }: { ctx: AvaliacaoCtx }) {
   const status = useVariaveisStatus(av.id);
   const st = status.data;
   const campos = camposDinamicos(st, 'AMOSTRA');
-  const stAmostra = new Map((st?.amostras ?? []).map((x) => [x.amostra_id, x]));
   const bloqueios = bloqueiosCongelamento(st);
 
   const q = useAvalQuery(av.id, 'mercado', async () => {
     const [am, cj, mc, sn] = await Promise.all([
-      db.from('avaliacao_amostras').select('*, dados_mercado(*, imoveis(*), dados_mercado_fontes(principal, fontes_mercado(id, tipo, nome)))').eq('avaliacao_id', av.id).order('created_at').limit(10000),
+      fetchAllPaged((from,to)=>db.from('avaliacao_amostras').select('*, dados_mercado(*, imoveis(*, imovel_atributos(*)), dados_mercado_fontes(principal, fontes_mercado(id, tipo, nome, fonte_mercado_contatos(telefone))))').eq('avaliacao_id', av.id).order('created_at').order('id').range(from,to)),
       db.from('avaliacao_conjuntos_dados').select('*').eq('avaliacao_id', av.id).order('versao', { ascending: false }),
       db.from('avaliacao_municipios_comparaveis').select('*').eq('avaliacao_id', av.id).order('created_at'),
-      db.from('avaliacao_amostra_snapshots').select('amostra_id, dados, avaliacao_conjuntos_dados!inner(status, versao)').eq('avaliacao_id', av.id)
-        .in('avaliacao_conjuntos_dados.status', ['CONGELADO', 'EM_USO']).limit(10000),
+      fetchAllPaged((from,to)=>db.from('avaliacao_amostra_snapshots').select('amostra_id, dados, fotos_pesquisa, avaliacao_conjuntos_dados!inner(status, versao)').eq('avaliacao_id', av.id)
+        .order('id').range(from,to)),
     ]);
-    if (am.error) throw am.error;
+    if(cj.error||mc.error)throw cj.error||mc.error;
     // Foto usada pelo conjunto vigente (a versão mais recente congelada/em uso) para cada amostra.
-    const fotos = new Map<string, { versao: number; dados: Foto }>();
-    for (const x of (sn.data ?? []) as any[]) {
+    const fotos = new Map<string, { versao: number; dados: Foto;historico:any[] }>();
+    for (const x of sn as any[]) {
       const v = x.avaliacao_conjuntos_dados?.versao ?? 0; const cur = fotos.get(x.amostra_id);
-      if (!cur || v > cur.versao) fotos.set(x.amostra_id, { versao: v, dados: x.dados });
+      const historico=[...(cur?.historico||[]),...(x.fotos_pesquisa||[])];
+      if (!cur || v > cur.versao) fotos.set(x.amostra_id, { versao: v, dados: x.dados,historico }); else cur.historico=historico;
     }
-    return { amostras: am.data as any[], conjuntos: (cj.data ?? []) as any[], municipios: (mc.data ?? []) as any[], fotos };
+    return { amostras: am, conjuntos: (cj.data ?? []) as any[], municipios: (mc.data ?? []) as any[], fotos };
   });
   // Incluir amostra (novo, banco, importação) é editar a pesquisa; marcar Usar/No modelo e congelar são decisões do RT.
   const canEdit = ctx.can('market.edit');
@@ -121,10 +122,6 @@ export function MercadoBlock({ ctx }: { ctx: AvaliacaoCtx }) {
       setAdd(false); setImovelFixo(null); setIm(emptyImovel(av.tipo_imovel, municipioSugerido(av))); setDado({ ...dado, origem: 'LOCAL', ofertado: '', utilizado: '', fonteNome: '', obs: '' }); setDynNovo({}); setMun(null);
       ctx.refresh();
     } catch (e) { toast.error(avalErrorMessage(e)); }
-  };
-  const toggle = async (a: any, campo: 'selecionada' | 'habilitada_modelo', v: boolean) => {
-    const { error } = await db.from('avaliacao_amostras').update({ [campo]: v }).eq('id', a.id);
-    if (error) toast.error(avalErrorMessage(error)); else ctx.refresh();
   };
   const congelar = async () => {
     try {
@@ -184,79 +181,29 @@ export function MercadoBlock({ ctx }: { ctx: AvaliacaoCtx }) {
 
   return (
     <div className="space-y-5">
+      <Card>
+        <CardHeader className="pb-3 flex-row items-center justify-between space-y-0 gap-2 flex-wrap">
+          <CardTitle className="text-base">Planilha de pesquisa de mercado ({amostras.filter((a) => a.selecionada).length} selecionadas)</CardTitle>
+          <div className="flex flex-wrap gap-2">
+            {canEdit && <Button disabled={dirty} size="sm" variant="outline" onClick={() => abrirNovo(null)}><Plus className="h-4 w-4 mr-1" aria-hidden />Imóvel</Button>}
+            {canEdit && <Button disabled={dirty} size="sm" variant="outline" onClick={() => setBanco(true)}><Database className="h-4 w-4 mr-1" aria-hidden />Buscar imóveis existentes</Button>}
+            {canEdit && <Button disabled={dirty} size="sm" variant="outline" onClick={() => setImportar(true)}><Copy className="h-4 w-4 mr-1" aria-hidden />Importar de outra avaliação</Button>}
+            {canSel && <Button size="sm" onClick={() => setFreeze(true)} disabled={dirty||!amostras.some((a) => a.selecionada)}><Lock className="h-4 w-4 mr-1" aria-hidden />Congelar conjunto</Button>}
+          </div>
+        </CardHeader>
+        <CardContent className="p-0 overflow-x-auto">
+          {canEdit && !canSel && !concluida && <p className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground"><Info className="h-3.5 w-3.5 shrink-0" aria-hidden />Você pode incluir e corrigir amostras. Marcar “Usar” e “No modelo” e congelar o conjunto cabem ao responsável técnico.</p>}
+          {concluida && amostras.length > 0 && <p className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground"><History className="h-3.5 w-3.5" aria-hidden />Avaliação concluída: os valores abaixo são a foto dos dados usados no laudo, mesmo que o cadastro tenha mudado depois.</p>}
+          {q.isLoading||status.isLoading?<p className="p-5">Carregando pesquisa…</p>:q.error||!st?<Button variant="ghost" onClick={()=>ctx.refresh()}>Erro ao carregar. Tentar novamente</Button>:<Planilha ctx={ctx} amostras={amostras} st={st} fotos={q.data!.fotos} edit={(amostra,indice)=>setEditar({amostra,indice})} remove={abrirRemover} dirty={dirty} onDirty={setDirty}/>}
+        </CardContent>
+      </Card>
+
       {st && campos.length > 0 && amostras.length > 0 && (
         <Card>
           <CardHeader className="pb-3"><CardTitle className="text-base">Completude das variáveis</CardTitle></CardHeader>
           <CardContent className="p-0 overflow-x-auto"><CompletudeTable st={st} /></CardContent>
         </Card>
       )}
-      <Card>
-        <CardHeader className="pb-3 flex-row items-center justify-between space-y-0 gap-2 flex-wrap">
-          <CardTitle className="text-base">Amostras de mercado ({amostras.filter((a) => a.selecionada).length} selecionadas)</CardTitle>
-          <div className="flex flex-wrap gap-2">
-            {canEdit && <Button size="sm" variant="outline" onClick={() => abrirNovo(null)}><Plus className="h-4 w-4 mr-1" aria-hidden />Cadastrar novo imóvel</Button>}
-            {canEdit && <Button size="sm" variant="outline" onClick={() => setBanco(true)}><Database className="h-4 w-4 mr-1" aria-hidden />Buscar imóveis existentes</Button>}
-            {canEdit && <Button size="sm" variant="outline" onClick={() => setImportar(true)}><Copy className="h-4 w-4 mr-1" aria-hidden />Importar amostras de outra avaliação</Button>}
-            {canSel && <Button size="sm" onClick={() => setFreeze(true)} disabled={!amostras.some((a) => a.selecionada)}><Lock className="h-4 w-4 mr-1" aria-hidden />Congelar conjunto</Button>}
-          </div>
-        </CardHeader>
-        <CardContent className="p-0 overflow-x-auto">
-          {canEdit && !canSel && !concluida && <p className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground"><Info className="h-3.5 w-3.5 shrink-0" aria-hidden />Você pode incluir e corrigir amostras. Marcar “Usar” e “No modelo” e congelar o conjunto cabem ao responsável técnico.</p>}
-          {concluida && amostras.length > 0 && <p className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground"><History className="h-3.5 w-3.5" aria-hidden />Avaliação concluída: os valores abaixo são a foto dos dados usados no laudo, mesmo que o cadastro tenha mudado depois.</p>}
-          {amostras.length === 0 ? <p className="p-6 text-sm text-muted-foreground">Nenhum dado de mercado incluído. Cadastre um imóvel, busque no banco da organização ou importe amostras de outra avaliação.</p> : (
-            <Table>
-              <TableHeader><TableRow>
-                <TableHead className="w-12">Usar</TableHead><TableHead className="w-16">No modelo</TableHead><TableHead>Imóvel</TableHead>
-                <TableHead>Natureza</TableHead><TableHead className="text-right">Área (m²)</TableHead><TableHead className="text-right">Valor</TableHead><TableHead className="text-right">R$/m²</TableHead>
-                {campos.length > 0 && <TableHead>Variáveis</TableHead>}
-                {canEdit && <TableHead className="w-20"><span className="sr-only">Ações</span></TableHead>}
-              </TableRow></TableHeader>
-              <TableBody>
-                {amostras.map((a, i) => {
-                  const ex = exibicaoAmostra(a, q.data?.fotos.get(a.id)?.dados, concluida);
-                  const d = ex.dado as any; const imv = ex.imovel as any;
-                  return (
-                    <TableRow key={a.id}>
-                      <TableCell><Checkbox aria-label={`Selecionar amostra ${i + 1}`} checked={a.selecionada} disabled={!canSel} onCheckedChange={(v) => toggle(a, 'selecionada', !!v)} /></TableCell>
-                      <TableCell><Checkbox aria-label={`Habilitar no modelo amostra ${i + 1}`} checked={a.habilitada_modelo} disabled={!canSel} onCheckedChange={(v) => toggle(a, 'habilitada_modelo', !!v)} /></TableCell>
-                      <TableCell className="min-w-[220px]">
-                        <p className="font-medium">{i + 1}. {rotuloEndereco(imv ?? {})}</p>
-                        <p className="text-xs text-muted-foreground">{[imv?.bairro, imv?.municipio_nome ? `${imv.municipio_nome}/${imv.uf ?? ''}` : null, a.origem_territorial !== 'LOCAL' ? 'fora do município' : null, d?.tipo_negocio === 'VENDA' ? TIPO_NEGOCIO_LABEL.VENDA : null,
-                          d?.status && d.status !== 'ATIVO' ? SITUACAO_LABEL[d.status] : null].filter(Boolean).join(' · ')}</p>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {a.origem_inclusao && a.origem_inclusao !== 'CADASTRO_NOVO' && <Badge variant="outline" className="text-[11px] font-normal">{ORIGEM_INCLUSAO_LABEL[a.origem_inclusao]}</Badge>}
-                          {ex.alterados.length > 0 && <Badge variant="secondary" className="text-[11px] font-normal" title={`Mudou: ${ex.alterados.join(', ')}`}>
-                            Cadastro alterado desde {ex.comparadoCom === 'CONJUNTO' ? 'o congelamento' : 'a inclusão'}: {ex.alterados.join(', ')}</Badge>}
-                        </div>
-                      </TableCell>
-                      <TableCell>{NATUREZA[d?.natureza_dado]}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmtNum(imv?.area_construida)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmtMoney(d?.valor_utilizado)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmtNum(d?.valor_unitario)}</TableCell>
-                      {campos.length > 0 && <TableCell className="text-xs">{(() => {
-                        const sa = stAmostra.get(a.id);
-                        if (!sa) return '—';
-                        if (sa.completa) return <span className="inline-flex items-center gap-1 text-muted-foreground"><CheckCircle2 className="h-3.5 w-3.5 text-primary" aria-hidden />Completa</span>;
-                        return (
-                          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="inline-flex items-center gap-1 font-medium text-destructive"><AlertTriangle className="h-3.5 w-3.5" aria-hidden />Falta {nomesFaltando(st!, sa.faltando).join(', ')}</span>
-                            {canEdit && <button type="button" className="underline underline-offset-2" onClick={() => setEditar({ amostra: a, indice: i + 1 })}>Corrigir amostra</button>}
-                          </span>
-                        );
-                      })()}</TableCell>}
-                      {canEdit && <TableCell><div className="flex gap-1">
-                        <Button size="icon" variant="ghost" aria-label={`Editar amostra ${i + 1}`} title="Editar amostra" onClick={() => setEditar({ amostra: a, indice: i + 1 })}><Pencil className="h-4 w-4" /></Button>
-                        {!concluida && <Button size="icon" variant="ghost" aria-label={`Remover amostra ${i + 1} da avaliação`} title="Remover da avaliação" onClick={() => abrirRemover(a, i + 1)}><Link2Off className="h-4 w-4" /></Button>}
-                      </div></TableCell>}
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>
           <CardHeader className="pb-3"><CardTitle className="text-base">Conjuntos de dados</CardTitle></CardHeader>

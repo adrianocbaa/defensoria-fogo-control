@@ -60,7 +60,7 @@ export default function AvaliacaoWorkspace() {
       case 'dados': return <DadosBlock ctx={ctx} />;
       case 'variaveis': return <VariaveisBlock ctx={ctx} />;
       case 'imovel': return <ImovelBlock ctx={ctx} />;
-      case 'mercado': return <MercadoBlock ctx={ctx} />;
+      case 'mercado': return <MercadoBlock key={id} ctx={ctx} />;
       case 'modelagem': return <ModelagemBlock ctx={ctx} />;
       case 'validacao': return <ValidacaoBlock ctx={ctx} />;
       case 'resultado': return <ResultadoBlock ctx={ctx} />;
@@ -73,7 +73,7 @@ export default function AvaliacaoWorkspace() {
 
   return (
     <SimpleHeader>
-      <div className="container mx-auto px-4 py-6 space-y-5">
+      <div className={cn('mx-auto px-4 py-6 space-y-5',bloco==='mercado'?'w-full min-w-0':'container')}>
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div className="space-y-1">
             <Link to="/avaliacoes" className="inline-flex items-center text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4 mr-1" />Avaliações</Link>

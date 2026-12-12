@@ -46,6 +46,10 @@ async function montar() {
     { id: 'd', categoria: 'DOCUMENTO', largura: 620, altura: 877, legenda: 'Matrícula — página 1/1' },
     { id: 'a', categoria: 'AMOSTRA_MERCADO', largura: 800, altura: 600, amostra_id: 'am-1', legenda: 'Fachada da amostra 01' },
   ];
+  imgs.extra = imgs.c;
+  imgs.outra = imgs.b;
+  midias.push({id:'outra',categoria:'AMOSTRA_MERCADO', largura:600, altura:900, amostra_id:'am-2',legenda:'SegundaFicha'},
+    {id:'extra',categoria:'AMOSTRA_MERCADO', largura:600, altura:900, amostra_id:'am-1',legenda:'DetalheInterno',fonte:'PesquisaLocal'});
   const snap = difSnapshot({ fit, input: fx.input, midias });
   const model = await DIF.composeDif(snap, { midias: new Map(Object.entries(imgs)) }, { rascunho: false, hash: 'f'.repeat(64) });
   return { snap, model };
@@ -163,6 +167,9 @@ test('Anexo II: uma ficha por amostra, com fotos; amostra fora do modelo permane
   const txt = model.blocks.map(textoDe).join('\n');
   const fichas = model.blocks.filter((b) => b.k === 'para' && /^AMOSTRA \d{2}$/.test(textoDe(b)));
   assert.equal(fichas.length, 14);
+  const primeira = txt.split('AMOSTRA 01').at(-1).split('AMOSTRA 02')[0];
+  assert.ok(primeira.indexOf('DetalheInterno')>primeira.indexOf('Fachada da amostra 01') && primeira.includes('PesquisaLocal'));
+  assert.ok(!primeira.includes('SegundaFicha') && txt.split('AMOSTRA 02').at(-1).split('AMOSTRA 03')[0].includes('SegundaFicha'));
   assert.ok(txt.includes('Amostra não utilizada no modelo adotado (valor discrepante).'));
   assert.ok(txt.includes('Dado coletado que não integrou o conjunto de dados do modelo adotado.'));
   const i01 = model.blocks.findIndex((b) => textoDe(b) === 'AMOSTRA 01');
@@ -198,6 +205,7 @@ test('DOCX e PDF a partir da mesma composição: cabeçalho DIF, página 0 sem n
   // O PDF desenha palavra a palavra (texto justificado); o DOCX guarda trechos inteiros.
   for (const s of ['LAUDO', 'RESUMO', 'SOLICITANTE', 'ANEXO', 'III', 'Tabela', 'Figura', 'Banheiro', 'Fulano', 'Tal']) assert.ok(pdfTxt.includes(`(${s}`), `PDF: ${s}`);
   for (const s of ['LAUDO DE AVALIAÇÃO DE IMÓVEL Nº 006/2026.', 'RESUMO', 'ANEXO III', 'Tabela 1 – Variáveis do modelo', 'Figura 4: Banheiro', 'Fulano de Tal']) assert.ok(xml.includes(s), `DOCX: ${s}`);
+  for(const output of [pdfTxt,xml]) assert.ok(output.includes('DetalheInterno') && output.indexOf('SegundaFicha')>output.indexOf('DetalheInterno'));
   assert.ok(pdf.getNumberOfPages() > 20);
   assert.ok(pdfTxt.includes('integridade') && !pdfTxt.includes('RASCUNHO'));
 });
